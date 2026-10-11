@@ -1727,6 +1727,23 @@ glossary.rst `glossary-terms`.
   argued in full in VecQueueReservation's ports section — read it before rewiring
   them back to `vec.ldq_head`.
 
+  ===> AN EXCEPTION FLUSH TELEPORTS THE LSU's `ldq_head` TO 0; THE LOAD WALK MUST
+       FOLLOW IT, NOT WALK THE RING TO GET THERE.
+  `lsu.scala` resets `ldq_head := 0` on `io.core.exception` (= `RegNext(rob flush)`,
+  one cycle after this module's `io.rob_flush`); `stq_head` is NOT touched by an
+  exception, so only the load walk is affected. A walk that merely chases the head
+  then steps from the old head all the way round the ring, one row per cycle, and
+  meets the FRESH post-flush reservations at indices 0, 1, ... — retiring them
+  before they have issued. Their unit-stride regions are freed, the reservation
+  rows go invalid, and the drain (`ldUsDrainPtr`) waits forever on a range slot
+  that was handed back: the next load is refused admission out of drain order and
+  the LCB watchdog fires (relu-vector, MegaBoomV4VectorWide, first loop after the
+  page-fault flush). The fix: at `RegNext(io.rob_flush)` — the cycle the LSU's
+  reset takes effect, while `vec.ldq_head` still shows the OLD head — latch that
+  old head as the walk's end; finish retiring the committed rows still in
+  `[walk, old head)` (they hold regions and are not killable), then jump the walk
+  to 0, after which it chases `vec.ldq_head` normally.
+
   ---- 5. Drain, and the store's TWO passes ----
 
   //@req-spec-lsu.j5

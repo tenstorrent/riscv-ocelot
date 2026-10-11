@@ -363,7 +363,22 @@ class VecLsu(
   // catch-up never silently skips an entry if that assumption is ever wrong.
   val ldRetirePtr = RegInit(0.U((1 + ldqAddrSz).W))
   val stRetirePtr = RegInit(0.U((1 + stqAddrSz).W))
-  val ldRetireWant = vec.ldq_head =/= ldRetirePtr
+  // AN EXCEPTION TELEPORTS ldq_head TO 0 (lsu.scala, on io.core.exception =
+  // RegNext(rob flush)); stq_head is untouched. Chasing the head would walk the
+  // whole ring from the old head and retire the FRESH post-flush rows at 0, 1, ...
+  // before they issue -- their US regions are freed, ldUsDrainPtr parks on a
+  // handed-back slot and the LCB watchdog fires (relu-vector, Mega Wide). So at
+  // RegNext(rob_flush), while vec.ldq_head still shows the OLD head, latch it as
+  // the walk's end, finish the committed rows in [walk, old head), then jump to 0.
+  val ldFlushPend = RegInit(false.B)
+  val ldFlushEnd  = Reg(UInt((1 + ldqAddrSz).W))
+  val ldLsuXcpt   = RegNext(io.rob_flush, false.B)
+  when (ldLsuXcpt && !ldFlushPend) {
+    ldFlushPend := true.B
+    ldFlushEnd  := vec.ldq_head
+  }
+  val ldRetireEnd  = Mux(ldFlushPend, ldFlushEnd, vec.ldq_head)
+  val ldRetireWant = ldRetireEnd =/= ldRetirePtr
   val stRetireWant = vec.stq_head =/= stRetirePtr
   val ldRetireNow = ldRetireWant
   val stRetireNow = stRetireWant && !ldRetireWant
@@ -375,6 +390,11 @@ class VecLsu(
   resv.io.retire.valid         := (ldRetireNow || stRetireNow) && resv.io.retire_row_valid
   when (ldRetireNow) { ldRetirePtr := ldRetirePtr + 1.U }
   when (stRetireNow) { stRetirePtr := stRetirePtr + 1.U }
+  when (ldFlushPend && !ldRetireWant) {
+    ldRetirePtr := 0.U
+    ldFlushPend := false.B
+    VecTrace.traceStruct("VecLsu", "ld_retire_flush_jump", Seq(("old_end", ldFlushEnd)))
+  }
 
   // The age base the rollback sweep uses (forward-declared at the top of the
   // reservation hookup): the OLDEST row this module still owns, which is the row
