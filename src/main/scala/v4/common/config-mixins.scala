@@ -729,6 +729,20 @@ class WithSWBPD extends Config((site, here, up) => {
   *  Vector (Caracal) configs below
   */
 
+class WithSrcReuse(
+  srcReusePreReady: Boolean = false,
+  srcReuseFwd: Boolean = false
+) extends Config((site, here, up) => {
+  case TilesLocated(InSubsystem) => up(TilesLocated(InSubsystem), site) map {
+    case tp: BoomTileAttachParams => tp.copy(tileParams = tp.tileParams.copy(core = tp.tileParams.core.copy(
+      vector = tp.tileParams.core.vector.map(_.copy(
+        srcReuse         = true,
+        srcReusePreReady = srcReusePreReady,
+        srcReuseFwd      = srcReuseFwd)))))
+    case other => other
+  }
+})
+
 //@req-spec-core.a4
 // Composable vector fragment: maps over up(TilesLocated(InSubsystem)) in the
 // same shape as every other fragment here, so it composes in any position,
@@ -746,6 +760,9 @@ class WithVector(
   vecIssueEntries: Int = VectorParams().vecIssueEntries,
   vecIssueGrantWidth: Int = VectorParams().vecIssueGrantWidth,
   dcacheArbiterMode: String = VectorParams().dcacheArbiterMode,
+  srcReuse: Boolean = VectorParams().srcReuse,
+  srcReusePreReady: Boolean = VectorParams().srcReusePreReady,
+  srcReuseFwd: Boolean = VectorParams().srcReuseFwd,
   lsuWidth: Int = 1,
   // 0 keeps the 64-bit D$ request lane. 128 doubles the bytes one lane moves
   // per cycle, i.e. doubles peak vector memory bandwidth to
@@ -767,7 +784,10 @@ class WithVector(
         ldRespTags          = ldRespTags,
         vecIssueEntries     = vecIssueEntries,
         vecIssueGrantWidth  = vecIssueGrantWidth,
-        dcacheArbiterMode   = dcacheArbiterMode
+        dcacheArbiterMode   = dcacheArbiterMode,
+        srcReuse            = srcReuse,
+        srcReusePreReady    = srcReusePreReady,
+        srcReuseFwd         = srcReuseFwd
       )),
       lsuWidth = lsuWidth,
       dcacheDataBits = dcacheDataBits,

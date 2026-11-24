@@ -315,6 +315,8 @@ class MicroOp(implicit p: Parameters) extends BoomBundle
   val v_uses_vs1           = if (usingRVV) Some(Bool()) else None
   val v_uses_vs2           = if (usingRVV) Some(Bool()) else None
   val v_uses_vs3           = if (usingRVV) Some(Bool()) else None
+  //@req-spec-srcreuse.b21
+  val src_reuse_hint       = if (usingRVV && srcReuse) Some(UInt(ciiNumSrcSlots.W)) else None
 
   // -- the vtype snapshot ------------------------------------------------------
   //@req-spec-vrf.c7

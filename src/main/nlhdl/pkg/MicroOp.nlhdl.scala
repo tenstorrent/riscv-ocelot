@@ -372,6 +372,20 @@ from Tenstorrent Inc.
   `starts_unsafe` and `starts_bsy` methods, the `is_br`/`is_jal`/`is_jalr`
   predicates and `allocate_brtag` are NOT modified here — the vector-related
   changes to ROB safety live in the Rob delta, not in this bundle.
+
+  ---- 9. The source-reuse hint ----
+
+  //@req-spec-srcreuse.b21
+  Add `src_reuse_hint`, `UInt(ciiNumSrcSlots.W)` (4 bits), elaborated only when
+  `usingRVV && srcReuse` — both Scala `Boolean`s — so that with `srcReuse` false
+  the bundle is bit-identical to the one without this section. Bit `n` is the
+  reuse hint for Src-Request lane `n`: `{VM, VS3/STALE_VD, VS2, VS1}`, and bit 3
+  is always zero. It is written only by the vector `VecRenameSpace` instance,
+  from its map-table response, on a uop that is an HXI uop, and rides the uop
+  unchanged through dispatch and the `IQ_V_ALU` entry to VecCiiIssue. Every other
+  uop must carry it as zero: `DecodeUnit` does `uop := io.enq.uop` from a bundle
+  the frontend sets `:= DontCare`, so the field needs the same explicit default on
+  the scalar path as every other added field.
   <|end_logic|>
 
 <|end_module|>
@@ -454,6 +468,7 @@ MicroOp`. Before adding a field, take that fan-in as the review list.
       v_is_unit_stride, v_is_strided, v_is_indexed, v_is_segment,
         v_is_whole_reg, v_is_mask, v_is_ff                                 : Bool
       v_uses_vs1, v_uses_vs2, v_uses_vs3                                  : Bool
+      src_reuse_hint (only when srcReuse)                : UInt(ciiNumSrcSlots.W)
       vconfig                                        : rocketchip.rocket.VType
       v_split_first, v_split_last                                         : Bool
       v_split_idx, v_split_total                             : UInt(vecVLSz.W)

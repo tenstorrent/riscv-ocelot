@@ -95,6 +95,11 @@ from Tenstorrent Inc.
   VectorParams: `robAddrSz`, `pregSz` (the scalar `pdst`), `vecPregSz` (7 at 96
   vector PRNs) per vector member, `eLen` (64) for the captured scalar value.
 
+  `srcReuse` — Scala `Boolean` from `HasBoomCoreParameters`, default false. When
+  false every srcReuse item below is ABSENT, not tied off, and the elaborated
+  module is bit-identical to the pre-srcReuse one. `maxBrCount` — BOOM's existing
+  branch-tag count; widths of the branch-mask state and ports below.
+
   Elaborated only when `usingRVV` is true — a Scala `Boolean` from
   `BoomCoreParams`, NOT a hardware `Bool` and NOT rocket's `usingVector`. The CII
   attach carries NO `enableVectorArith` sub-flag (see VecCiiHost's
@@ -190,11 +195,21 @@ from Tenstorrent Inc.
   `debug.valid` / `debug.killed` — Outputs, `nTags` bits each, raw occupancy for
   waveform inspection. Nothing functional may read them.
 
+  ---- Branch kill and cop clear, from VecCiiHost and VecCiiIssue (srcReuse only) ----
+
+  `alloc_br_mask` — `Input(UInt(maxBrCount.W))`: the granted uop's `br_mask`, from
+  VecCiiIssue's `alloc_br_mask`, valid in the same cycle as `alloc`. It is a
+  separate port and NOT a `VecCiiTagEntry` field, because the stored mask is
+  rewritten every cycle and the entry array is written only at allocation.
+  `br_resolve_mask` and `br_mispredict_mask` — `Input(UInt(maxBrCount.W))` each:
+  `brupdate.b1.resolve_mask` and `brupdate.b1.mispredict_mask`, unregistered.
+  `cop_clear` — `Output(Bool())`: a one-cycle pulse, registered, so that it is
+  high in the cycle `brupdate.b2.mispredict` is high. VecCiiHost forwards it out
+  of the CII container toward the vector map table.
+
   There is deliberately NO port for any of the following, and a reviewer should
   reject each: a `ready`/`valid` handshake or back-pressure on a lookup; a
-  `brupdate` input or branch-mask field (branch mispredicts cannot reach the CII —
-  `is_br`/`is_jalr` set `starts_unsafe`, so the PNR never sweeps past an
-  unresolved branch); the flush `bits` payload; a `vl`/`vtype`/`vstart`/`vxrm`/
+  `brupdate` input other than the three mask ports above; the flush `bits` payload; a `vl`/`vtype`/`vstart`/`vxrm`/
   `frm` write port; a per-tag beat counter; any input carrying a register number
   FROM the coprocessor; a free-tag select or an `alloc.tag` OUTPUT; and a `busy`,
   `ready` or registered availability output of ANY kind. `tag_free_mask` is raw
@@ -268,7 +283,8 @@ from Tenstorrent Inc.
   //@req-spec-cii.d8
   //@req-spec-cii.f11
   On `alloc.valid`, write `entries(alloc.bits.tag) := alloc.bits`, set that bit of
-  `tag_valid`, and CLEAR that bit of `tag_killed`. The tag ARRIVES AS AN INPUT
+  `tag_valid`, and CLEAR that bit of `tag_killed` (with `srcReuse`, set it to
+  `(alloc_br_mask & br_mispredict_mask).orR` instead, part 6b). The tag ARRIVES AS AN INPUT
   inside the entry — the free-tag select is VecCiiIssue's (cii.d6), for the
   accept-cycle-shadow reason spelled out in the ports section; this module
   contains no `PriorityEncoder` over `~tag_valid` and exports `tag_free_mask` so
@@ -387,7 +403,9 @@ from Tenstorrent Inc.
   renamed sibling slot to mask the fault. Any other op serves the bad slot
   alongside good ones and merely looks strange.
   Every lane also drives `killed := tag_killed(req.tag)` and `rob_idx :=
-  e.rob_idx`. `killed` is what lets VecCiiOperandServer suppress the VRF read
+  e.rob_idx`. With `srcReuse`, `killed` additionally ORs `tag_valid(req.tag) &&
+  (tag_br_mask(req.tag) & br_mispredict_mask).orR` — the same-cycle branch kill of
+  part 6b — and the writeback lookup's `killed` is formed the same way. `killed` is what lets VecCiiOperandServer suppress the VRF read
   while still returning the mandatory don't-care Src-Data beat — the read ports
   staying free is the real saving of the drain contract.
 
@@ -495,6 +513,45 @@ from Tenstorrent Inc.
   next-state expression except tag_killed. The BOOM idiom for a flush is to
   invalidate, and here invalidating IS the bug: it frees tags whose beats are
   still in flight (part 5) and discards the routing state the drain needs.
+
+  ---- 6b. Branch kill and cop clear (srcReuse only) ----
+
+  //@req-spec-srcreuse.e2
+  A second array, `tag_br_mask`, `RegInit(VecInit(Seq.fill(nTags)(0.U(maxBrCount.W))))`,
+  holds each live entry's branch mask. Every cycle `tag_br_mask(t) :=
+  tag_br_mask(t) & ~br_resolve_mask` for every `t`; on `alloc.valid` the allocated
+  tag's entry instead takes `alloc_br_mask & ~br_resolve_mask`. The mask is the
+  instruction's branch mask updated like any other branch mask.
+
+  //@req-spec-srcreuse.e3
+  //@req-spec-srcreuse.e1
+  Every cycle, for every tag `t`, `tag_killed(t) := tag_killed(t) | (tag_valid(t)
+  && (tag_br_mask(t) & br_mispredict_mask).orR)`, in addition to the `kill_all`
+  term. On `alloc.valid` the allocated tag takes `tag_killed := (alloc_br_mask &
+  br_mispredict_mask).orR`, which kills a grant that fires in the mispredict's own
+  cycle. The lookup responses of parts 3 and 4 OR the same-cycle term into
+  `killed`, so a Src-Request or Writeback beat arriving in the mispredict cycle is
+  already seen as killed by VecCiiOperandServer, VecCiiWriteback and
+  VecCiiComplete. This is per-tag, by mask match, and is NOT the `kill_all`
+  broadcast: `kill_all` is never raised by a mispredict.
+
+  //@req-spec-srcreuse.e8
+  //@req-spec-srcreuse.e9
+  //@req-spec-srcreuse.b22
+  A third register, `br_dirty`, `RegInit(0.U(maxBrCount.W))`, has one bit per
+  branch tag: set when an HXI uop is issued while that branch is unresolved.
+  Per cycle:
+    `dirty_nxt     = br_dirty | Mux(alloc.valid, alloc_br_mask, 0.U)`
+    `cop_clear_nxt = (dirty_nxt & br_mispredict_mask).orR`
+    `br_dirty     := dirty_nxt & ~br_resolve_mask`
+    `cop_clear    := RegNext(cop_clear_nxt, false.B)`
+  `br_dirty` is keyed on issue, not on liveness of a tag, because a wrong-path HXI
+  uop can complete and free its tag before the branch resolves while its result
+  has already overwritten a cached register in the VPU. `cop_clear` is high in the
+  cycle `brupdate.b2.mispredict` is high, which is the cycle the map table
+  restores. A `cop_clear` pulse with no matching b2 restore only costs hints. A
+  stale set bit left by a branch killed by a ROB-head flush likewise only costs
+  hints; nothing clears it but `br_resolve_mask`.
 
   ---- 7. No buffering: what this table is not ----
 
@@ -616,6 +673,10 @@ NOT invert that order and replicate the slot/member mux inside all 16 entries: t
 is 16x the logic for the same function. If timing demands more, narrowing a lane by
 selecting `{op_id, op_offset}` ahead of the tag mux is the escape hatch — a
 restructuring, not a spec change, and not specified here.
+
+With `srcReuse` the table adds `nTags * maxBrCount` flops of branch mask, `maxBrCount`
+flops of `br_dirty`, one `cop_clear` flop and, per lookup lane, one `maxBrCount`-wide
+AND-OR on the lookup's `killed` path.
 
 Exactly one array write port (allocation, one entry per cycle), addressed by the
 INPUT `alloc.tag`. Kill and free write only the two `nTags`-wide bit vectors, so a

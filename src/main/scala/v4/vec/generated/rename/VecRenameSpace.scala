@@ -22,7 +22,7 @@ import chisel3.util._
 
 import org.chipsalliance.cde.config.Parameters
 
-import boom.v4.common.{BoomBundle, BoomModule, MicroOp, RT_VEC}
+import boom.v4.common.{BoomBundle, BoomModule, MicroOp, RT_VEC, IQ_V_ALU}
 import boom.v4.exu.BrUpdateInfo
 import boom.v4.vec.generated.{VecGroupDone, VecMemberRdy, VecTrace}
 
@@ -81,6 +81,9 @@ class VecRenameSpace(
   val emulSz  = log2Ceil(maxGroupSize) + 1
 
   private val vectorInstance = wakeupKind == "group_done"
+  private val reuse          = srcReuse && exportMemberRdy
+  private val preReady       = reuse && srcReusePreReady
+  private def hintBit(i: Int, b: Int): Bool = maptable.io.map_resps(i).src_reuse_hint.get.apply(b)
 
   val io = IO(new Bundle {
     // ---- The lockstep inputs (see file header) ----
@@ -96,6 +99,7 @@ class VecRenameSpace(
 
     val brupdate = Input(new BrUpdateInfo)
     val rollback = Input(Bool())
+    val cop_clear = if (reuse) Some(Input(Bool())) else None
 
     val com_valids = Input(Vec(retireWidth, Bool()))
     val com_uops   = Input(Vec(retireWidth, new MicroOp))
@@ -145,7 +149,8 @@ class VecRenameSpace(
     maxGroupSize   = maxGroupSize,
     numPhysRegs    = numPhysRegs,
     bypass         = bypass,
-    exportComStale = (freeDiscipline == "committed_ptr")))
+    exportComStale = (freeDiscipline == "committed_ptr"),
+    reuse          = reuse))
   val freelist = Module(new VecFreeList(
     numPhysRegs    = numPhysRegs,
     numArchRegs    = numArchRegs,
@@ -192,8 +197,8 @@ class VecRenameSpace(
   // ===========================================================================
   // ---- 3. Map table wiring ----
   // ===========================================================================
-  val map_reqs       = Wire(Vec(plWidth, new VecMapReq(emulSz)))
-  val remap_reqs     = Wire(Vec(plWidth, new VecRemapReq(pregSz, maxGroupSize, emulSz)))
+  val map_reqs       = Wire(Vec(plWidth, new VecMapReq(emulSz, reuse)))
+  val remap_reqs     = Wire(Vec(plWidth, new VecRemapReq(pregSz, maxGroupSize, emulSz, reuse)))
   val com_remap_reqs = Wire(Vec(plWidth, new VecRemapReq(pregSz, maxGroupSize, emulSz)))
 
   for (w <- 0 until plWidth) {
@@ -217,6 +222,86 @@ class VecRenameSpace(
     }
     map_reqs(w).valid := ren2_mask(w) && u.is_vec.get
 
+    if (reuse) {
+      //@req-spec-srcreuse.b21
+      //@req-spec-srcreuse.b17
+      //@req-spec-srcreuse.b23
+      val is_hxi   = u.is_vec.get && u.iq_type(IQ_V_ALU)
+      val hintable = is_hxi && !u.is_shared.get
+      val funct6   = u.inst(31, 26)
+      val funct3   = u.inst(14, 12)
+      val vs1sel   = u.inst(19, 15)
+      val f6hi     = funct6(5, 3)
+      val isIVV = funct3 === 0.U
+      val isFVV = funct3 === 1.U
+      val isMVV = funct3 === 2.U
+      val isIVI = funct3 === 3.U
+      val isIVX = funct3 === 4.U
+      val isFVF = funct3 === 5.U
+      val isMVX = funct3 === 6.U
+      //@req-spec-srcreuse.h3
+      val isRed =
+        (isMVV && f6hi === 0.U) ||
+        (isFVV && (funct6 === 0x01.U || funct6 === 0x03.U || funct6 === 0x05.U || funct6 === 0x07.U ||
+                   funct6 === 0x31.U || funct6 === 0x33.U)) ||
+        (isIVV && (funct6 === 0x30.U || funct6 === 0x31.U))
+      val isMaskLogic = isMVV && f6hi === 3.U
+      val isCompress  = isMVV && funct6 === 0x17.U
+      //@req-spec-srcreuse.h4
+      val isVwxUnary  = (isMVV || isFVV) && funct6 === 0x10.U
+      val isMUnary    = isMVV && funct6 === 0x14.U &&
+        (vs1sel === 1.U || vs1sel === 2.U || vs1sel === 3.U || vs1sel === 0x10.U)
+      //@req-spec-srcreuse.h9
+      val isWholeMove = isIVI && funct6 === 0x27.U
+      //@req-spec-srcreuse.h5
+      val is_narrowing =
+        (funct6 >= 0x2c.U && funct6 <= 0x2f.U && (isIVV || isIVI || isIVX)) ||
+        (funct6 === 0x12.U && isFVV && vs1sel(4))
+      //@req-spec-srcreuse.h6
+      val isWideVs2 =
+        ((isMVV || isMVX) && funct6 >= 0x34.U && funct6 <= 0x37.U) ||
+        ((isFVV || isFVF) && (funct6 === 0x34.U || funct6 === 0x36.U))
+      //@req-spec-srcreuse.h7
+      val is_ei16 = funct6 === 0x0e.U && isIVV
+      //@req-spec-srcreuse.h8
+      val isWidenOther =
+        ((isMVV || isMVX || isFVV || isFVF) && funct6(5, 4) === 3.U) ||
+        (isFVV && funct6 === 0x12.U && vs1sel(4, 3) === 1.U)
+      val srcn = Mux(u.vconfig.get.vlmul_sign, 1.U(emulSz.W),
+        (1.U(emulSz.W) << u.vconfig.get.vlmul_mag)(emulSz - 1, 0))
+      val srcw = Mux(srcn === 8.U, 8.U(emulSz.W), (srcn << 1)(emulSz - 1, 0))
+      val dstn = Mux(srcn > u.v_emul.get, srcn, u.v_emul.get)
+      //@req-spec-srcreuse.h1
+      //@req-spec-srcreuse.h2
+      //@req-spec-srcreuse.h11
+      val src1_emul = MuxCase(dstn, Seq(
+        (isRed || isMaskLogic || isCompress)     -> 1.U(emulSz.W),
+        (is_narrowing || isWideVs2)              -> srcn,
+        is_ei16                                  -> srcw,
+        isWidenOther                             -> srcn))
+      val src2_emul = MuxCase(dstn, Seq(
+        isRed                                    -> dstn,
+        isMaskLogic                              -> 1.U(emulSz.W),
+        isCompress                               -> dstn,
+        (isVwxUnary || isMUnary)                 -> 1.U(emulSz.W),
+        isWholeMove                              -> u.v_emul.get,
+        (is_narrowing || isWideVs2)              -> srcw,
+        is_ei16                                  -> srcn,
+        isWidenOther                             -> srcn))
+      map_reqs(w).hintable.get := hintable
+      map_reqs(w).claim.get    := dis_fire(w) && hintable
+      map_reqs(w).clr_all.get  := dis_fire(w) && is_hxi && u.is_shared.get
+      map_reqs(w).uses_vs1.get := u.v_uses_vs1.get
+      map_reqs(w).uses_vs2.get := u.v_uses_vs2.get
+      map_reqs(w).uses_vs3.get := u.v_uses_vs3.get
+      map_reqs(w).src1_emul.get := src1_emul
+      map_reqs(w).src2_emul.get := src2_emul
+      map_reqs(w).dbg_inst.get       := u.inst
+      map_reqs(w).dbg_vlmul_sign.get := u.vconfig.get.vlmul_sign
+      map_reqs(w).dbg_vlmul_mag.get  := u.vconfig.get.vlmul_mag
+      remap_reqs(w).is_prod.get := hintable && u.dst_rtype === RT_VEC
+    }
+
     if (vectorInstance) {
       remap_reqs(w).lvd    := u.lvd.get
       remap_reqs(w).emul   := u.v_emul.get
@@ -231,6 +316,7 @@ class VecRenameSpace(
 
   maptable.io.map_reqs   := map_reqs
   maptable.io.remap_reqs := remap_reqs
+  if (reuse) { maptable.io.cop_clear.get := io.cop_clear.get }
 
   // ===========================================================================
   // ---- 4. Free list wiring, and the shared instruction ----
@@ -269,6 +355,7 @@ class VecRenameSpace(
       uops_renamed(w).pvm.get          := resp.pvm
       uops_renamed(w).stale_pvdest.get := resp.stale_pvdest
       uops_renamed(w).v_emul.get       := resp.v_emul
+      if (reuse) { uops_renamed(w).src_reuse_hint.get := resp.src_reuse_hint.get }
 
       //@req-spec-rename.e1
       //@req-spec-rename.e3
@@ -378,9 +465,18 @@ class VecRenameSpace(
         (0 until maxGroupSize).map(m => m.U < emul && hitRow(i, groupRow(specBase, m)))
           .foldLeft(false.B)(_ || _)
 
-      uops_renamed(i).pvs1_busy.get  := u.v_uses_vs1.get  && (busy.pvs1_busy.get  || bypassHit(u.lvs1.get))
-      uops_renamed(i).pvs2_busy.get  := u.v_uses_vs2.get  && (busy.pvs2_busy.get  || bypassHit(u.lvs2.get))
-      uops_renamed(i).pvs3_busy.get  := u.v_uses_vs3.get  && (busy.pvs3_busy.get  || bypassHit(u.lvs3.get))
+      val pvs1_busy_n = u.v_uses_vs1.get  && (busy.pvs1_busy.get  || bypassHit(u.lvs1.get))
+      val pvs2_busy_n = u.v_uses_vs2.get  && (busy.pvs2_busy.get  || bypassHit(u.lvs2.get))
+      val pvs3_busy_n = u.v_uses_vs3.get  && (busy.pvs3_busy.get  || bypassHit(u.lvs3.get))
+      //@req-spec-srcreuse.c1
+      //@req-spec-srcreuse.c2
+      //@req-spec-srcreuse.c3
+      //@req-spec-srcreuse.c4
+      //@req-spec-srcreuse.c5
+      //@req-spec-srcreuse.c9
+      uops_renamed(i).pvs1_busy.get  := (if (preReady) pvs1_busy_n && !hintBit(i, 0) else pvs1_busy_n)
+      uops_renamed(i).pvs2_busy.get  := (if (preReady) pvs2_busy_n && !hintBit(i, 1) else pvs2_busy_n)
+      uops_renamed(i).pvs3_busy.get  := (if (preReady) pvs3_busy_n && !hintBit(i, 2) else pvs3_busy_n)
       uops_renamed(i).pvm_busy.get   := u.v_is_masked.get && (busy.pvm_busy.get   || hitRow(i, loOf(u.lvm.get)))
       uops_renamed(i).pvtmp_busy.get := u.is_shared.get && busy.pvtmp_busy.get
     }
@@ -399,11 +495,17 @@ class VecRenameSpace(
       val mb  = busytable.io.member_busy_resps.get(i)
       val mr  = io.member_rdy.get(i)
       for (m <- 0 until maxGroupSize) {
-        mr.vs1_rdy(m)  := !u.v_uses_vs1.get  || (!mb.pvs1_busy(m)  && !hitRow(i, groupRow(u.lvs1.get, m)))
-        mr.vs2_rdy(m)  := !u.v_uses_vs2.get  || (!mb.pvs2_busy(m)  && !hitRow(i, groupRow(u.lvs2.get, m)))
-        mr.vs3_rdy(m)  := !u.v_uses_vs3.get  || (!mb.pvs3_busy(m)  && !hitRow(i, groupRow(u.lvs3.get, m)))
+        val vs1_rdy_n  = !u.v_uses_vs1.get  || (!mb.pvs1_busy(m)  && !hitRow(i, groupRow(u.lvs1.get, m)))
+        val vs2_rdy_n  = !u.v_uses_vs2.get  || (!mb.pvs2_busy(m)  && !hitRow(i, groupRow(u.lvs2.get, m)))
+        val vs3_rdy_n  = !u.v_uses_vs3.get  || (!mb.pvs3_busy(m)  && !hitRow(i, groupRow(u.lvs3.get, m)))
+        val vold_rdy_n = !mb.pvold_busy(m) && !hitRow(i, groupRow(u.lvd.get, m))
+        //@req-spec-srcreuse.c7
+        //@req-spec-srcreuse.c8
+        mr.vs1_rdy(m)  := (if (preReady) hintBit(i, 0) || vs1_rdy_n else vs1_rdy_n)
+        mr.vs2_rdy(m)  := (if (preReady) hintBit(i, 1) || vs2_rdy_n else vs2_rdy_n)
+        mr.vs3_rdy(m)  := (if (preReady) hintBit(i, 2) || vs3_rdy_n else vs3_rdy_n)
         mr.vtmp_rdy(m) := !mb.pvtmp_busy(m)
-        mr.vold_rdy(m) := !mb.pvold_busy(m) && !hitRow(i, groupRow(u.lvd.get, m))
+        mr.vold_rdy(m) := (if (preReady) hintBit(i, 2) || vold_rdy_n else vold_rdy_n)
       }
       mr.vm_rdy := !u.v_is_masked.get || (!mb.pvm_busy && !hitRow(i, loOf(u.lvm.get)))
 

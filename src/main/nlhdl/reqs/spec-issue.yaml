@@ -543,43 +543,8 @@ reqs:
       lsu.scala:1443 and do_st_search are cited as the existing BOOM mechanism that carries
       this step, not as a Caracal-specific structure.
 
-  - id: spec-issue.d5
-    kind: function
-    statement: >
-      The PNR must advance past a segmented store's ROB entry only after its LSU half has
-      signalled group-safe.
-    source:
-      file: docs_caracal/src/issue.rst
-      anchor: shared-store-chain
-      heading: "The segmented-store dependency chain"
-      quote: >
-        2. → group-safe / clr_unsafe    (lsu.scala:1443, on do_st_search)
-        3. → PNR advances past this ROB entry
 
-  - id: spec-issue.d6
-    kind: function
-    statement: >
-      The coprocessor half of a segmented store must become PNR-eligible in IQ_V_ALU only
-      after the PNR has advanced past its ROB entry.
-    source:
-      file: docs_caracal/src/issue.rst
-      anchor: shared-store-chain
-      heading: "The segmented-store dependency chain"
-      quote: >
-        3. → PNR advances past this ROB entry
-        4. → coprocessor half becomes PNR-eligible in IQ_V_ALU and is granted
 
-  - id: spec-issue.d7
-    kind: function
-    statement: >
-      The coprocessor half of a segmented store must be granted from IQ_V_ALU once it is
-      PNR-eligible.
-    source:
-      file: docs_caracal/src/issue.rst
-      anchor: shared-store-chain
-      heading: "The segmented-store dependency chain"
-      quote: >
-        4. → coprocessor half becomes PNR-eligible in IQ_V_ALU and is granted
 
   - id: spec-issue.d8
     kind: function
@@ -590,10 +555,9 @@ reqs:
       anchor: shared-store-chain
       heading: "The segmented-store dependency chain"
       quote: >
-        5. → coprocessor transposes, writes pvtmp, emits group-done
+        4. → coprocessor transposes, writes pvtmp, emits group-done
     notes: >
       The transpose and the pvtmp write themselves are spec-cii.i10 and spec-cii.i11.
-
   - id: spec-issue.d9
     kind: function
     statement: >
@@ -603,8 +567,7 @@ reqs:
       anchor: shared-store-chain
       heading: "The segmented-store dependency chain"
       quote: >
-        6. → LSU half DGEN reads pvtmp as store data
-
+        5. → LSU half DGEN reads pvtmp as store data
   - id: spec-issue.d10
     kind: structure
     statement: >
@@ -614,9 +577,7 @@ reqs:
       anchor: shared-store-chain
       heading: "The segmented-store dependency chain"
       quote: >
-        **AGEN and DGEN of the same issue slot must be independently grantable, in that order, separated by
-        a long and variable delay** (steps 1 and 6 can be hundreds of cycles apart).
-
+        **AGEN and DGEN of the same issue slot must be independently grantable, in that order, separated by a long and variable delay** (steps 1 and 5 can be hundreds of cycles apart).
   - id: spec-issue.d11
     kind: function
     statement: >
@@ -626,9 +587,7 @@ reqs:
       anchor: shared-store-chain
       heading: "The segmented-store dependency chain"
       quote: >
-        **AGEN and DGEN of the same issue slot must be independently grantable, in that order, separated by
-        a long and variable delay** (steps 1 and 6 can be hundreds of cycles apart).
-
+        **AGEN and DGEN of the same issue slot must be independently grantable, in that order, separated by a long and variable delay** (steps 1 and 5 can be hundreds of cycles apart).
   - id: spec-issue.d12
     kind: timing
     statement: >
@@ -639,12 +598,10 @@ reqs:
       anchor: shared-store-chain
       heading: "The segmented-store dependency chain"
       quote: >
-        **AGEN and DGEN of the same issue slot must be independently grantable, in that order, separated by
-        a long and variable delay** (steps 1 and 6 can be hundreds of cycles apart).
+        **AGEN and DGEN of the same issue slot must be independently grantable, in that order, separated by a long and variable delay** (steps 1 and 5 can be hundreds of cycles apart).
     notes: >
       The spec bounds the delay only informally ("hundreds of cycles"), so no cycle count is
       stated as a requirement.
-
   - id: spec-issue.d13
     kind: structure
     statement: >
@@ -668,71 +625,9 @@ reqs:
       quote: >
         - **There is no circular wait**, so the chain cannot deadlock
 
-  - id: spec-issue.d15
-    kind: function
-    statement: >
-      The coprocessor half's PNR eligibility must depend only on its own store's address
-      translation.
-    source:
-      file: docs_caracal/src/issue.rst
-      anchor: shared-store-chain
-      heading: "The segmented-store dependency chain"
-      quote: >
-        the coprocessor half's PNR eligibility
-        depends only on its own store's address translation. It is a long serial chain, not a cycle.
-    notes: >
-      This section closes by deriving from the chain that IQ_V_ALU must not be a head-only
-      FIFO; that obligation is already spec-cii.i7 and is not duplicated here.
 
-  # What makes the shared ROB entry pass the PNR, resolved 2026-08-01.
 
-  - id: spec-issue.d16
-    kind: structure
-    statement: >
-      A shared ROB entry must carry one ``rob_unsafe`` bit.
-    source:
-      file: docs_caracal/src/issue.rst
-      anchor: shared-store-chain
-      heading: "The segmented-store dependency chain"
-      quote: >
-        **What makes the shared ROB entry pass the PNR.** The entry carries **one**
-        ``rob_unsafe`` bit, and the LSU half's first address translation clearing it is
-        **sufficient** — nothing waits on the coprocessor half.
 
-  - id: spec-issue.d17
-    kind: function
-    statement: >
-      The LSU half's first address translation clearing ``rob_unsafe`` must be sufficient to
-      advance the PNR past a shared ROB entry.
-    source:
-      file: docs_caracal/src/issue.rst
-      anchor: shared-store-chain
-      heading: "The segmented-store dependency chain"
-      quote: >
-        the LSU half's first address translation clearing it is
-        **sufficient** — nothing waits on the coprocessor half.
-    notes: >
-      Resolved 2026-08-01. Gating the PNR on both halves being safe would close the cycle the
-      section denies: the coprocessor half cannot issue until the PNR passes the entry.
-
-  - id: spec-issue.d18
-    kind: function
-    statement: >
-      The PNR must treat a ROB entry with a half still un-issued no differently from any other
-      safe entry.
-    source:
-      file: docs_caracal/src/issue.rst
-      anchor: shared-store-chain
-      heading: "The segmented-store dependency chain"
-      quote: >
-        The PNR tracks the resolution of *speculation*, not completion, so a ROB entry with
-        a half still un-issued is treated no differently from any other safe entry; completion is
-        what the ROB's "other half pending" flag tracks, separately.
-    notes: >
-      The separation the spec relies on: the PNR tracks resolution of speculation, completion
-      is tracked by the ROB's "other half pending" flag (spec-issue.c8).
-
-  # --- e: issue-queue structure and selection policy ---------------------------
 
   - id: spec-issue.e1
     kind: structure
@@ -873,60 +768,8 @@ reqs:
       Skipping a not-ready older entry is an allowance, not a separate obligation. The spec's
       justification is that the V-LSU is out-of-order.
 
-  - id: spec-issue.e12
-    kind: function
-    statement: >
-      IQ_V_ALU must grant the oldest ready entry.
-    source:
-      file: docs_caracal/src/issue.rst
-      anchor: issue-sched-stage
-      heading: "The Issue/Scheduling Stage"
-      quote: >
-        Like the other queues
-        it grants the **oldest *ready*** entry, but an entry is only *eligible* once it is **past the PNR** —
-        its ROB entry is older than ``rob.io.rob_pnr_idx``
-    notes: >
-      IQ_V_ALU being age-ordered collapsing with a per-entry past-PNR gate, entries being
-      eligible only past the PNR, and IQ_V_ALU not being a head-only FIFO are spec-cii.d2,
-      spec-cii.d3 and spec-cii.i7; they are not duplicated here. The stated cost — a vector
-      arithmetic op cannot start until older branches resolve and older loads disambiguate —
-      is rationale.
 
-  - id: spec-issue.e13
-    kind: interface
-    statement: >
-      An IQ_V_ALU entry's past-PNR eligibility must be evaluated by comparing its ROB entry
-      against rob.io.rob_pnr_idx.
-    source:
-      file: docs_caracal/src/issue.rst
-      anchor: issue-sched-stage
-      heading: "The Issue/Scheduling Stage"
-      quote: >
-        but an entry is only *eligible* once it is **past the PNR** —
-        its ROB entry is older than ``rob.io.rob_pnr_idx``
 
-  - id: spec-issue.e14
-    kind: structure
-    statement: >
-      The vector issue logic must not impose program-order issue on IQ_V_ALU.
-    source:
-      file: docs_caracal/src/issue.rst
-      anchor: issue-sched-stage
-      heading: "The Issue/Scheduling Stage"
-      quote: >
-        The VPU being in-order means it processes **one instruction
-        at a time**; it does *not* require **program-order issue**, because rename has already resolved
-        every register dependence before an op crosses the CII.
-    notes: >
-      The note block's three candidate justifications for program order are each shown not to
-      require it: vtype/vl/vstart/vxrm ride the per-instruction issue packet (spec-cii.d9,
-      spec-cii.d10), vxsat/fflags are accumulated at commit in ROB order, and tags are opaque
-      with results already permitted to return out of order (spec-cii.a13). That squashed
-      IQ_V_ALU entries are dropped before they issue is spec-cii.d13, and that ops already
-      accepted by the CII can still be squashed by a ROB-head flush is spec-cii's flush
-      group.
-
-  # --- f: wakeup-network connectivity -----------------------------------------
 
   - id: spec-issue.f1
     kind: structure
@@ -1371,23 +1214,6 @@ reqs:
       quote: >
         request := slot_valid && !iw_issued && scalar_operands_ready && vector_operands_ready
 
-  - id: spec-issue.g21
-    kind: interface
-    statement: >
-      An IQ_V_ALU entry's eligibility must be request && is_older(rob_idx, rob_pnr_idx).
-    source:
-      file: docs_caracal/src/issue.rst
-      anchor: issue-sched-stage
-      heading: "The Vector Issue Slot"
-      quote: >
-        For **``IQ_V_ALU``** each entry additionally gates on being non-speculative (RoCC-style), so its
-        eligibility is ``request && is_older(rob_idx, rob_pnr_idx)`` — a **per-entry** gate, applied to every
-        slot rather than only to the head, see the Issue/Scheduling Stage.
-    notes: >
-      That the gate is per-entry and applied to every slot rather than only to the head is
-      spec-cii.d2 and spec-cii.i7. That IQ_V_LOAD/IQ_V_STORE do not gate on the PNR — vector
-      memory may issue speculatively, with the LSU handling ordering/replay and stores writing
-      memory only post-commit — is spec-lsu.i1.
 
   - id: spec-issue.g22
     kind: structure
@@ -1784,17 +1610,15 @@ coverage:
   - file: docs_caracal/src/issue.rst
     heading: "The segmented-store dependency chain"
     anchor: shared-store-chain
-    reqs: [spec-issue.d1, spec-issue.d2, spec-issue.d3, spec-issue.d4, spec-issue.d5,
-           spec-issue.d6, spec-issue.d7, spec-issue.d8, spec-issue.d9, spec-issue.d10,
-           spec-issue.d11, spec-issue.d12, spec-issue.d13, spec-issue.d14, spec-issue.d15,
-           spec-issue.d16, spec-issue.d17, spec-issue.d18]
+    reqs: [spec-issue.d1, spec-issue.d2, spec-issue.d3, spec-issue.d4, spec-issue.d8, spec-issue.d9, spec-issue.d10,
+           spec-issue.d11, spec-issue.d12, spec-issue.d13, spec-issue.d14]
 
   - file: docs_caracal/src/issue.rst
     heading: "The Issue/Scheduling Stage"
     anchor: issue-sched-stage
     reqs: [spec-issue.e1, spec-issue.e2, spec-issue.e3, spec-issue.e4, spec-issue.e5,
            spec-issue.e6, spec-issue.e7, spec-issue.e8, spec-issue.e9, spec-issue.e10,
-           spec-issue.e11, spec-issue.e12, spec-issue.e13, spec-issue.e14]
+           spec-issue.e11]
 
   - file: docs_caracal/src/issue.rst
     heading: "Wakeup Networks"
@@ -1810,7 +1634,7 @@ coverage:
            spec-issue.g6, spec-issue.g7, spec-issue.g8, spec-issue.g9, spec-issue.g10,
            spec-issue.g11, spec-issue.g12, spec-issue.g13, spec-issue.g14, spec-issue.g15,
            spec-issue.g16, spec-issue.g17, spec-issue.g18, spec-issue.g19, spec-issue.g20,
-           spec-issue.g21, spec-issue.g22, spec-issue.g23, spec-issue.g24, spec-issue.g25,
+           spec-issue.g22, spec-issue.g23, spec-issue.g24, spec-issue.g25,
            spec-issue.g26, spec-issue.g27, spec-issue.g28, spec-issue.g29, spec-issue.g30,
            spec-issue.g31,
            spec-issue.g32, spec-issue.g33, spec-issue.g34,
@@ -1833,6 +1657,79 @@ coverage:
       previously mined here are retired (spec-issue.i1, i2, i3).
 
 retired:
+  - id: spec-issue.d5
+    statement: >
+      The PNR must advance past a segmented store's ROB entry only after its LSU half has
+      signalled group-safe.
+    retired_because: >
+      Superseded by srcreuse.rst: IQ_V_ALU is in-order and speculative with no PNR gate. See spec-srcreuse.
+
+  - id: spec-issue.d6
+    statement: >
+      The coprocessor half of a segmented store must become PNR-eligible in IQ_V_ALU only
+      after the PNR has advanced past its ROB entry.
+    retired_because: >
+      Superseded by srcreuse.rst: IQ_V_ALU is in-order and speculative with no PNR gate. See spec-srcreuse.
+
+  - id: spec-issue.d7
+    statement: >
+      The coprocessor half of a segmented store must be granted from IQ_V_ALU once it is
+      PNR-eligible.
+    retired_because: >
+      Superseded by srcreuse.rst: IQ_V_ALU is in-order and speculative with no PNR gate. See spec-srcreuse.
+
+  - id: spec-issue.d15
+    statement: >
+      The coprocessor half's PNR eligibility must depend only on its own store's address
+      translation.
+    retired_because: >
+      Superseded by srcreuse.rst: IQ_V_ALU is in-order and speculative with no PNR gate. See spec-srcreuse.
+
+  - id: spec-issue.d16
+    statement: >
+      A shared ROB entry must carry one ``rob_unsafe`` bit.
+    retired_because: >
+      Superseded by srcreuse.rst: IQ_V_ALU is in-order and speculative with no PNR gate. See spec-srcreuse.
+
+  - id: spec-issue.d17
+    statement: >
+      The LSU half's first address translation clearing ``rob_unsafe`` must be sufficient to
+      advance the PNR past a shared ROB entry.
+    retired_because: >
+      Superseded by srcreuse.rst: IQ_V_ALU is in-order and speculative with no PNR gate. See spec-srcreuse.
+
+  - id: spec-issue.d18
+    statement: >
+      The PNR must treat a ROB entry with a half still un-issued no differently from any other
+      safe entry.
+    retired_because: >
+      Superseded by srcreuse.rst: IQ_V_ALU is in-order and speculative with no PNR gate. See spec-srcreuse.
+
+  - id: spec-issue.e12
+    statement: >
+      IQ_V_ALU must grant the oldest ready entry.
+    retired_because: >
+      Superseded by srcreuse.rst: IQ_V_ALU is in-order and speculative with no PNR gate. See spec-srcreuse.
+
+  - id: spec-issue.e13
+    statement: >
+      An IQ_V_ALU entry's past-PNR eligibility must be evaluated by comparing its ROB entry
+      against rob.io.rob_pnr_idx.
+    retired_because: >
+      Superseded by srcreuse.rst: IQ_V_ALU is in-order and speculative with no PNR gate. See spec-srcreuse.
+
+  - id: spec-issue.e14
+    statement: >
+      The vector issue logic must not impose program-order issue on IQ_V_ALU.
+    retired_because: >
+      Superseded by srcreuse.rst: IQ_V_ALU is in-order and speculative with no PNR gate. See spec-srcreuse.
+
+  - id: spec-issue.g21
+    statement: >
+      An IQ_V_ALU entry's eligibility must be request && is_older(rob_idx, rob_pnr_idx).
+    retired_because: >
+      Superseded by srcreuse.rst: IQ_V_ALU is in-order and speculative with no PNR gate. See spec-srcreuse.
+
 
   - id: spec-issue.c10
     statement: >

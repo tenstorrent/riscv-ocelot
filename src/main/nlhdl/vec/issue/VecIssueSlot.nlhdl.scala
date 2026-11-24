@@ -70,8 +70,9 @@ from Tenstorrent Inc.
   instance or an unconnected port, not a silently mis-behaving mux.
 
   `pnrGate` — Boolean, default false, true only for `iq_v_alu`. Adds the
-  per-entry past-PNR eligibility term and, with it, the `rob_pnr_idx` and
-  `rob_head_idx` inputs. Same value the enclosing unit is parameterized with.
+  per-entry eligibility gate and, with it, the `rob_pnr_idx` and `rob_head_idx`
+  inputs. Same value the enclosing unit is parameterized with. When `srcReuse` is
+  true the gate is not applied (see `eligible`); the ports remain.
 
   `numIntWakeupPorts` — Int, the width of the INTEGER wakeup network this queue
   listens to. Same value BOOM passes to the scalar `IssueSlot` as
@@ -193,8 +194,9 @@ from Tenstorrent Inc.
   spec is realized as `IsOlder(slot_uop.rob_idx, rob_pnr_idx, rob_head_idx)`.
 
   `eligible` — Output `Bool`, the per-entry selection input the issue unit's
-  priority encoder uses. It is `request` on a non-`pnrGate` slot and
-  `request && IsOlder(...)` on an `IQ_V_ALU` slot. `request` itself keeps the
+  priority encoder uses. It is `request` on a non-`pnrGate` slot and on an
+  `IQ_V_ALU` slot when `srcReuse` is true, and `request` gated by the baseline
+  branch-resolution term on an `IQ_V_ALU` slot when `srcReuse` is false. `request` itself keeps the
   spec's exact meaning and is exported unqualified so that the two obligations
   stay separable at review.
 
@@ -636,88 +638,32 @@ from Tenstorrent Inc.
   therefore cannot leak into the address path's readiness, which is the
   obligation VecStoreDgenPath asserts at its boundary.
 
-  //@req-spec-issue.g21
-  On a `pnrGate` slot — `IQ_V_ALU` only — eligibility is `request` ANDed with a
-  BRANCH-RESOLUTION term, applied PER ENTRY and not only to the queue head:
+  //@req-spec-srcreuse.c6
+  //@req-spec-srcreuse.d3
+  On a `pnrGate` slot — `IQ_V_ALU` only — eligibility has two arms selected at
+  elaboration by `srcReuse`, a Scala Boolean read from the vector parameters.
 
-      eligible := request && (GetNewBrMask(brupdate, slot_uop) === 0) && !killed
+  With `srcReuse` TRUE the slot must not gate eligibility on the point of no
+  return, and issues speculatively: `eligible := request`. No past-PNR term, no
+  branch-resolution term and no plusarg A/B hatch is elaborated, so
+  `rob_pnr_idx` and `rob_head_idx` are read nowhere. The ports stay declared so
+  that the enclosing unit's port list is unchanged.
 
-  `IQ_V_LOAD`/`IQ_V_STORE` set `eligible := request`: vector memory may issue
-  speculatively, and ordering and replay are the LSU's business.
+  With `srcReuse` FALSE the behaviour is bit-identical to the pre-feature
+  baseline: `eligible := request && (gateTerm || !gateOn)` where `brResolved :=
+  (GetNewBrMask(brupdate, slot_uop) === 0) && !killed`, `gateTerm` is
+  `IsOlder(slot_uop.rob_idx, rob_pnr_idx, rob_head_idx)` when `+vec_strict_pnr=1`
+  and `brResolved` otherwise, and `gateOn` is false only under the measurement
+  hatch `+vec_no_pnr_gate=1`. `IQ_V_LOAD`/`IQ_V_STORE` set `eligible := request`.
 
-  ===> BUT THE PORT IS `io.eligible := eligible && !killed` ON EVERY SLOT TYPE.
-  `iss_uop.br_mask` is `next_uop.br_mask` (below), and `GetNewBrMask` clears a
-  bit on RESOLVE whether or not it mispredicted, so a uop granted in its killing
-  branch's b1 cycle leaves with that bit already gone; b1 is a one-cycle pulse, so
-  no downstream `IsKilledByBranch` on the issued uop can ever see the kill. The
-  grant-cycle kill must therefore be taken HERE, on the register. Measured on
-  canneal_bare (MegaBoomV4VectorWideConfig): a `vle32.v` granted from IQ_V_LOAD in
-  the b1 cycle of the mispredicted loop branch left with br_mask=0, ran to LCB
-  `group_done` on a squashed ROB entry and tripped `[rob] vec_clr_bsy naming an
-  invalid entry`. The gate lives in
-  the slot precisely because it is per-entry; putting it in the unit's select would
-  tempt a head-only implementation, whose cost is a segmented store's coprocessor
-  half blocking every younger vector arithmetic op.
+  `io.eligible := eligible && !killed` on EVERY slot type and both arms: a uop
+  that b1 kills this cycle is never granted, because `iss_uop.br_mask` is the
+  b1-updated `next_uop.br_mask` and no consumer could see the kill afterwards.
 
-  ===> THE TERM IS BRANCH RESOLUTION, NOT PAST-PNR, AND THE OLD `IsOlder` TEST MUST
-  NOT BE RESTORED AS THE DEFAULT. The gate was originally
-  `IsOlder(slot_uop.rob_idx, io.rob_pnr_idx, io.rob_head_idx)` — issue only once the
-  op is older than the ROB's oldest UNSAFE entry. That is strictly stronger than what
-  the CII needs, and the difference IS the CII issue rate: `starts_unsafe` is
-  `uses_ldq || (uses_stq && !is_fence) || is_br || is_jalr`, so on a vector loop the
-  PNR pointer parks behind every in-flight vector load and store — the very ops the
-  CII op is waiting for DATA from — and the CII queue sits ~10 deep with its operands
-  ready and nothing to do.
-
-  What the CII survives is asymmetric, and only ONE of those four producers is on the
-  wrong side of it:
-  - A ROB FLUSH is recoverable. Exceptions, memory-ordering failures, load replays
-    and every redirect that goes through the ROB raise `rob_flush` /
-    `rob_flush_kill`, VecCiiFlush turns that into `kill_all`, every live tag is
-    marked killed and drained, and its drain watchdog proves the drain terminates.
-    Loads, stores and exceptions — three of the four producers — can ONLY squash
-    through that path, so they need no issue-side gate at all.
-  - A BRANCH MISPREDICT is not. `brupdate.b2` is a partial squash by `br_mask` with
-    no flush, so it never reaches `kill_all`, and an op handed to the coprocessor
-    cannot be un-handed. VecCiiFlush states this as its own invariant:
-    `alloc_br_mask === 0` on every allocation.
-
-  So the gate is the mispredict condition alone. Take it on `next_uop.br_mask`
-  (`GetNewBrMask`), NOT the register, so a branch resolving in b1 this cycle frees
-  the op the SAME cycle rather than one cycle later, and AND it with `!killed` so the
-  grant cycle cannot issue an op that b1 is simultaneously killing — the same
-  grant-cycle kill contract the rest of the vector pipeline follows. Both downstream
-  assertions then hold by construction and unchanged: VecCiiFlush's
-  `alloc_br_mask === 0`, and VecIssueUnit's "a pnrGate-eligible entry was killed by a
-  branch".
-
-  BASELINE'S EXTRA EQUALITY TERM IS IRRELEVANT HERE AND MUST NOT BE REVIVED. BOOM's
-  SNI block writes `issue_slot_past_pnr` with `| (rob_idx === rob_pnr_idx)`, but
-  `rob_pnr_idx` names the OLDEST UNSAFE entry, so admitting equality admits exactly
-  the entry whose speculation is unresolved. Nothing in this slot may OR anything
-  onto the gate term.
-
-  ===> KEEP BOTH A/B HATCHES, CLEARLY MARKED AS NOT MODES.
-  `+vec_strict_pnr=1` selects the OLD past-PNR term in place of the branch term, so
-  the relaxation's gain can be measured on one simv. `+vec_no_pnr_gate=1` drops the
-  gate entirely; that arm is MEASUREMENT ONLY and is known to HANG — axpy_bare,
-  2026-09-15, the pipeline wedges after ~5.4k retired instructions when a
-  mispredicted CII op cannot be un-handed — and that hang is the direct evidence that
-  the branch term is the one term that must stay. The `rob_pnr_idx` / `rob_head_idx`
-  ports therefore remain elaborated on a `pnrGate` slot even though the default arm
-  does not read them.
-
-  ===> AND PROBE THE CII SLOT'S WAIT, NOT ONLY THE LOAD SLOT'S. `load_not_rdy` was
-  added for `iq_v_load` with the ALU slot deliberately excluded, on the reasoning
-  that the vpu trace already showed the CII op's wait. That was wrong: the vpu trace
-  shows WHEN the op reached the coprocessor, not what held it in the queue, and the
-  past-PNR term appears in NO trace at all -- so a CII op waiting to become
-  non-speculative and one waiting for an operand are indistinguishable from outside.
-  `alu_not_rdy` carries `pnr` (the OLD past-PNR term), `br` (the term that actually
-  gates) and the raw `brmask` as their own columns beside the operand terms, for
-  exactly that separation. Both gate terms print unconditionally and on both arms,
-  so an A/B pair produces identical columns and the relaxation reads off as the gap
-  between `pnr` and `br`.
+  The CII queue's `alu_not_rdy` trace line, on a slot that is valid, not yet
+  issued and not `request && brRdy`, carries `pnr` (the past-PNR term, true on a
+  non-`pnrGate` slot), `br` (`next_uop.br_mask === 0 && !killed`), `brmask`,
+  `req` and the operand-readiness terms, unchanged.
 
   `io.iss_uop := slot_uop` with `io.iss_uop.br_mask := next_uop.br_mask` (the b1-
   updated mask the gate reads, so VecCiiFlush's `alloc_br_mask === 0` holds for an

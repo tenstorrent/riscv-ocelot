@@ -29,7 +29,9 @@
 module tt_vpu_cii_wrapper_top
   import tt_cii_caracal_pkg::*;
 #(
-  parameter VLEN = 256
+  parameter VLEN = 256,
+  parameter bit SRC_REUSE = 1'b0,
+  parameter bit SRC_REUSE_FWD = 1'b0
 ) (
   input  logic clk,
   input  logic reset_n,

@@ -128,6 +128,10 @@ class VecPipeline(val numIntWakeupPorts: Int, val numFpWakeupPorts: Int)
   cii.io.rob_flush           := io.rob_flush
   cii.io.rob_flush_kill      := io.rob_flush_kill
   cii.io.brupdate_mispredict := io.brupdate.b2.mispredict
+  if (srcReuse) {
+    cii.io.br_resolve_mask.get    := io.brupdate.b1.resolve_mask
+    cii.io.br_mispredict_mask.get := io.brupdate.b1.mispredict_mask
+  }
   cii.io.int_wb_snoop        := io.int_wb_snoop
   cii.io.csr_vstart          := io.csr_vector.vstart
   cii.io.csr_vxrm            := io.csr_vector.vxrm
@@ -333,6 +337,7 @@ class VecPipeline(val numIntWakeupPorts: Int, val numFpWakeupPorts: Int)
   vec_rename.io.dis_fire  := io.dis_fire
   vec_rename.io.brupdate  := io.brupdate
   vec_rename.io.rollback  := io.commit_rollback
+  if (srcReuse) { vec_rename.io.cop_clear.get := cii.io.cop_clear.get }
   vec_rename.io.com_valids := io.commit_valids
   vec_rename.io.com_uops   := io.commit_uops
   vec_rename.io.wakeups    := vecGroupDoneNetwork

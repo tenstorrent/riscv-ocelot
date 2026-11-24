@@ -126,6 +126,10 @@ class VecCiiTagTableIO(
   val wb_lookup     = Vec(numWbLanes, new VecCiiWbLookupIO)
   val free          = Input(Valid(UInt(tagBits.W)))
   val kill_all      = Input(Bool())
+  val alloc_br_mask       = if (srcReuse) Some(Input(UInt(maxBrCount.W))) else None
+  val br_resolve_mask     = if (srcReuse) Some(Input(UInt(maxBrCount.W))) else None
+  val br_mispredict_mask  = if (srcReuse) Some(Input(UInt(maxBrCount.W))) else None
+  val cop_clear           = if (srcReuse) Some(Output(Bool())) else None
   val debug = new Bundle {
     val valid  = Output(UInt(nTags.W))
     val killed = Output(UInt(nTags.W))
@@ -167,8 +171,40 @@ class VecCiiTagTable(
     entries(io.alloc.bits.tag) := io.alloc.bits
   }
 
-  tag_valid  := (tag_valid | allocMask) & ~freeMask
-  tag_killed := (tag_killed | killMask) & ~allocMask
+  val brKillNow = Wire(Vec(nTags, Bool()))
+  def brKilled(tag: UInt): Bool = if (srcReuse) brKillNow(tag) else false.B
+  if (srcReuse) {
+    //@req-spec-srcreuse.e2
+    val tag_br_mask = RegInit(VecInit(Seq.fill(nTags)(0.U(maxBrCount.W))))
+    val resolve     = io.br_resolve_mask.get
+    val mispredict  = io.br_mispredict_mask.get
+    for (t <- 0 until nTags) {
+      tag_br_mask(t) := tag_br_mask(t) & ~resolve
+      when (io.alloc.valid && io.alloc.bits.tag === t.U) {
+        tag_br_mask(t) := io.alloc_br_mask.get & ~resolve
+      }
+      brKillNow(t) := tag_valid(t) && (tag_br_mask(t) & mispredict).orR
+    }
+    val brKillVec = brKillNow.asUInt
+    //@req-spec-srcreuse.e3
+    //@req-spec-srcreuse.e1
+    val allocBrKilled = Mux(io.alloc.valid && (io.alloc_br_mask.get & mispredict).orR, allocMask, 0.U(nTags.W))
+    tag_valid  := (tag_valid | allocMask) & ~freeMask
+    tag_killed := ((tag_killed | killMask | brKillVec) & ~allocMask) | allocBrKilled
+
+    //@req-spec-srcreuse.e8
+    //@req-spec-srcreuse.e9
+    //@req-spec-srcreuse.b22
+    val br_dirty       = RegInit(0.U(maxBrCount.W))
+    val dirty_nxt      = br_dirty | Mux(io.alloc.valid, io.alloc_br_mask.get, 0.U(maxBrCount.W))
+    val cop_clear_nxt  = (dirty_nxt & mispredict).orR
+    br_dirty           := dirty_nxt & ~resolve
+    io.cop_clear.get   := RegNext(cop_clear_nxt, false.B)
+  } else {
+    brKillNow  := VecInit(Seq.fill(nTags)(false.B))
+    tag_valid  := (tag_valid | allocMask) & ~freeMask
+    tag_killed := (tag_killed | killMask) & ~allocMask
+  }
 
   io.tag_free_mask := ~tag_valid
 
@@ -195,7 +231,7 @@ class VecCiiTagTable(
     resp.prn         := 0.U
     resp.read_vrf    := false.B
     resp.scalar_data := 0.U
-    resp.killed       := tag_killed(req.tag)
+    resp.killed       := tag_killed(req.tag) || brKilled(req.tag)
     resp.rob_idx      := e.rob_idx
 
     switch (req.op_id) {
@@ -288,7 +324,7 @@ class VecCiiTagTable(
     resp.rob_idx     := e.rob_idx
     resp.pdst        := e.pdst
     resp.is_shared   := e.is_shared
-    resp.killed      := tag_killed(req.tag)
+    resp.killed      := tag_killed(req.tag) || brKilled(req.tag)
     resp.v_eew       := e.v_eew
 
     VecTrace.traceId("VecCiiTagTable", "wb", e.rob_idx, Seq(

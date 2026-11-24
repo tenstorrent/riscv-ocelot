@@ -39,8 +39,10 @@ from Tenstorrent Inc.
        trigger; the four siblings execute it. Do not add a per-channel kill
        output here, and do not duplicate `tag_killed` here.
 
-  WHY THE PATH EXISTS AT ALL, given that IQ_V_ALU grants only past-PNR entries:
-  past the PNR does NOT mean "will commit". `rob.scala:436-442` says so in its
+  WHY THIS PATH EXISTS beside the per-tag branch kill of VecCiiTagTable (srcReuse):
+  a ROB-head flush carries no branch mask, so it kills every live tag. Without
+  srcReuse `IQ_V_ALU` grants only past-PNR entries, and past the PNR does NOT mean
+  "will commit". `rob.scala:436-442` says so in its
   own assertion, which is explicitly waived for `MINI_EXCEPTION_MEM_ORDERING`
   because "the failing load will have been marked safe already" — `clr_unsafe`
   fires on a load's FIRST ADDRESS TRANSLATION (`lsu.scala:1443`), while
@@ -118,9 +120,8 @@ from Tenstorrent Inc.
   **ASSERTION-ONLY.** Taken as one bit rather than the whole `BrUpdateInfo`
   bundle on purpose: this node's `depends_on` is VecBundles and VecTrace, it has
   no business decoding branch state, and a one-bit assertion input cannot quietly
-  grow into a kill term. Note that VecCiiTagTable's reject list forbids a
-  `brupdate` input there for the same reason — this is the ONE place in the CII
-  host where branch state is even visible, and only to be contradicted.
+  grow into a kill term. With `srcReuse`, VecCiiTagTable takes the `brupdate.b1`
+  masks for its per-tag branch kill; this module still takes none of that.
 
   ---- The broadcast output ----
 
@@ -141,6 +142,8 @@ from Tenstorrent Inc.
   `alloc` — Input `Valid(UInt(ciiTagBits.W))`, from VecCiiIssue: the tag
   allocated this cycle.
   `alloc_br_mask` — Input `UInt(maxBrCount.W)`, the granted uop's `br_mask`.
+  Assertion-only here when `srcReuse` is false; unused here when `srcReuse` is
+  true, where VecCiiHost also routes it to VecCiiTagTable.
   `alloc_flush_on_commit` — Input Bool, the granted uop's `flush_on_commit`. NOT
   a side-table field and it must not become one: it is needed for exactly one
   cycle, at allocation.
@@ -163,30 +166,32 @@ from Tenstorrent Inc.
 
   //@req-spec-cii.d5
   The state this design adds for CII misspeculation recovery is `nTags` bits —
-  VecCiiTagTable's `tag_killed` — plus the one-bit trigger computed here. That is
-  the whole of it. Caracal does NOT implement the speculative RENAME model from
+  VecCiiTagTable's `tag_killed` — plus the one-bit trigger computed here; with
+  `srcReuse`, VecCiiTagTable also holds a branch mask per tag and one `br_dirty`
+  bit per branch, which are that module's and not this one's. That is the whole of
+  it. Caracal does NOT implement the speculative RENAME model from
   `interface_details.adoc`: there is no shadow rename table, no `cv0`–`cv31` copy
   registers, no architectural-state snapshot on the coprocessor side, and no
-  re-execution of accepted work. The past-PNR issue gate in `IQ_V_ALU` is what
-  buys that simplification, because it makes every op the coprocessor accepts
-  individually non-speculative with respect to BRANCHES; the only recovery case
-  left is the rarer ROB-head flush, and a rare case whose work merely has to be
-  discarded needs a kill bit, not a rename shadow.
+  re-execution of accepted work. Work that merely has to be discarded needs a
+  kill bit, not a rename shadow. Without `srcReuse` the past-PNR issue gate in
+  `IQ_V_ALU` makes every accepted op non-speculative with respect to BRANCHES and
+  the ROB-head flush is the only recovery case; with `srcReuse` branch kills use
+  the same kill bit, set per tag by VecCiiTagTable.
 
   ---- The trigger ----
 
   //@req-spec-cii.e1
-  //@req-spec-cii.e5
-  //@req-spec-cii.e6
-  Kill is triggered by a ROB-head flush and by nothing else:
+  //@req-spec-cii.e28
+  The broadcast kill is triggered by a ROB-head flush and by nothing else:
 
     kill_all = rob_flush || rob_flush_kill
 
   Both terms are the SAME event — `rob.io.flush.valid` and its `RegNext` — so
   this remains "`rob.io.flush.valid` only" as the contract requires; it is not a
   second trigger source, and no other signal in the machine may be added to this
-  expression. `brupdate_mispredict` appears in NO functional expression in this
-  module. A generated implementation in which it appears anywhere outside an
+  expression. A branch mispredict kills per tag inside VecCiiTagTable and never
+  raises `kill_all`. `brupdate_mispredict` appears in NO functional expression in
+  this module. A generated implementation in which it appears anywhere outside an
   `assert` has failed review regardless of simulation results.
 
   WHY THE WINDOW IS TWO CYCLES WIDE. The CII's issue grant and the core's
@@ -317,28 +322,24 @@ from Tenstorrent Inc.
 
   ---- No branch-kill path, and the assertions that keep it that way ----
 
-  //@req-spec-cii.e4
-  The VPU needs no branch-kill path and this module provides none: it drives
-  nothing toward the coprocessor, and a branch mispredict changes no state
-  anywhere in the CII host. Branch recovery costs the CII exactly zero cycles and
-  zero wires. That is a claim about the MACHINE rather than about this module, so
-  it is discharged by the assertions below rather than by construction — which is
-  the whole reason this node takes assertion-only inputs at all.
+  The VPU has no kill input and this module drives nothing toward the coprocessor.
+  With `srcReuse` a branch mispredict reaches the CII through VecCiiTagTable's
+  per-tag branch mask and not through this module, so this module changes no state
+  on a mispredict.
 
-  //@req-spec-cii.e3
-  //@req-spec-cii.e7
-  Assert, on every allocation, that `alloc_br_mask === 0.U`. This is the exact and
-  cheap form of "no in-flight tag is ever younger than an unresolved branch":
-  `is_br`/`is_jalr` set `starts_unsafe` (`micro-op.scala:164`), so the PNR can
-  never sweep past an unresolved branch, so a past-PNR grant has no unresolved
-  older branch and therefore an empty `br_mask`. With that assertion holding,
-  "kill is never triggered by `brupdate.b2.mispredict`" becomes a theorem rather
-  than a hope. The second assertion states it directly, as a check on the
-  BROADCAST rather than on the expression: assert that `kill_all` is never high
-  while `brupdate_mispredict` is high and both flush terms are low, with
-  `brupdate_mispredict` named in the failure message. Written this way it is not
-  a tautology a synthesis pass folds away, and it survives a future edit that
-  adds a mispredict term to the kill expression.
+  Only when `srcReuse` is false, assert on every allocation that `alloc_br_mask
+  === 0.U`: `is_br`/`is_jalr` set `starts_unsafe`, the PNR then cannot sweep past
+  an unresolved branch, and a past-PNR grant has an empty `br_mask`. With `srcReuse`
+  this assertion is not elaborated, because `IQ_V_ALU` issues speculatively and a
+  non-empty mask is legal.
+
+  //@req-spec-cii.e29
+  In both builds, assert that `kill_all` is never high while
+  `brupdate_mispredict` is high and both flush terms are low, with
+  `brupdate_mispredict` named in the failure message. It is a check on the
+  BROADCAST rather than on the expression, so it is not a tautology a synthesis
+  pass folds away, and it survives a future edit that adds a mispredict term to
+  the kill expression.
 
   //@req-spec-cii.e11
   Assert, on every allocation, that `!alloc_flush_on_commit`. A CII tag that set
@@ -357,7 +358,9 @@ from Tenstorrent Inc.
   reallocation-during-drain the tag-lifetime clause forbids; and a set bit in
   `tag_killed & ~tag_valid` outside the allocation cycle means somebody cleared
   validity without clearing kill, i.e. the "invalidate on flush" bug the tag
-  table's callout warns against. And, when `drainWatchdog > 0`, assert that no
+  table's callout warns against (elaborated only when `srcReuse` is false: with
+  `srcReuse` a killed tag is freed on its dropped last beat with `tag_killed` still
+  set until the next allocation). And, when `drainWatchdog > 0`, assert that no
   tag stays in `tag_killed & tag_valid` for more than that many cycles — the
   swallowed-beat hang has no other signature, and this assertion is the only
   thing in the design that would name it.

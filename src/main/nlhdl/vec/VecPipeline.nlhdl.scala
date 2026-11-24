@@ -997,6 +997,14 @@ glossary.rst `glossary-terms`; execution.rst `execution-pipelines`,
   assertion-only bit. It returns `group_done`, `clr_rob`, `rob_flags`, `int_wb`,
   `fp_wb` and `fu_types`.
 
+  Source reuse (only when `srcReuse`): `cii` also gets `br_resolve_mask :=
+  brupdate.b1.resolve_mask` and `br_mispredict_mask :=
+  brupdate.b1.mispredict_mask`, unregistered, and returns `cop_clear`, which this
+  module connects to `vec_rename.cop_clear` with no logic and no register: the
+  pulse is already aligned to the cycle `brupdate.b2.mispredict` is high. The
+  `vl_rename` instance has no `cop_clear`. With `srcReuse` false none of these
+  wires exists.
+
   `vlsu` gets: the dispatch bundle and `dis_fire`, `iss_ld`/`iss_st`, the full
   recovery set, VRF R0-R4 and W0 (+W1 at `lsuWidth = 2`), VlRegFile `R_exe(0..1)`,
   INT read lanes 0-3 and NO FP read lane AT ALL (decision D4: no RVV store form

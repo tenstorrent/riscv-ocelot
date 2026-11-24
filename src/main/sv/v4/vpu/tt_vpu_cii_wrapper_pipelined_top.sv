@@ -53,7 +53,9 @@
 module tt_vpu_cii_wrapper_top
   import tt_cii_caracal_pkg::*;
 #(
-  parameter VLEN = 256
+  parameter VLEN = 256,
+  parameter bit SRC_REUSE = 1'b0,
+  parameter bit SRC_REUSE_FWD = 1'b0
 ) (
   input  logic clk,
   input  logic reset_n,
@@ -89,6 +91,7 @@ module tt_vpu_cii_wrapper_top
   typedef struct packed {
     cii_caracal_tag_t    tag;
     cii_caracal_instr_t  instr;   // {insn, vtype, vl, vstart, vxrm, frm}
+    logic [2:0]          hint;
   } op_iss_s;
 
   // Everything S_REQ / S_DRAIN / S_EX need to know about the op, decoded ONCE in
@@ -96,10 +99,19 @@ module tt_vpu_cii_wrapper_top
   // decoder output, so no stage can be aliased by a later instruction.
   typedef struct packed {
     logic [4:0]             max_src_beats;   // member walk length
+    logic [4:0]             max_req_beats;
+    logic                   h_vs1;
+    logic                   h_vs2;
+    logic                   h_vs3;
+    logic                   req_vs1;
+    logic                   req_vs2;
+    logic                   req_vs3;
     logic [4:0]             dst_nm;          // writeback beats (dest group size)
     logic [4:0]             vs1_beats;
     logic [4:0]             vs2_beats;
     logic [4:0]             vs3_beats;
+    logic [4:0]             rows_vs1;
+    logic [4:0]             rows_vs2;
     logic                   en_vs1;
     logic                   en_vs2;
     logic                   en_vs3;
@@ -130,12 +142,20 @@ module tt_vpu_cii_wrapper_top
 
   op_dec_s                          dec_ctl;           // combinational decode of d_op
   logic [4:0]                       lmul_beats;
+  logic [4:0]                       whole_nr;
   logic                             vs2_wide;
   logic                             vmv_s_vec;
   logic                             vec_single_reg;
   logic                             scalar_src;
   logic                             need_old_dest;
   logic                             whole_reg_move;
+  logic [4:0]                       src_n, src_w, dst_d;
+  logic [5:0]                       sg_f6;
+  logic [2:0]                       sg_f3;
+  logic [4:0]                       sg_vs1sel;
+  logic                             sg_ivv, sg_fvv, sg_mvv, sg_ivi, sg_ivx, sg_fvf, sg_mvx;
+  logic                             sg_red, sg_masklogic, sg_compress, sg_vwx, sg_munary, sg_wholemv;
+  logic                             sg_narrow, sg_widevs2, sg_ei16, sg_widenoth;
   logic                             vm_needed;
   tt_briscv_pkg::vec_autogen_s      dec_uop;
   tt_briscv_pkg::csr_t              csr_dec;
@@ -212,6 +232,7 @@ module tt_vpu_cii_wrapper_top
   logic [VLEN-1:0]                  stg_p2 [0:MAX_MEMBERS-1]; // stg_p2 = VS3/old-dest
   logic [VLEN-1:0]                  stg_vm;                   // stg_vm = v0 mask
 
+  logic                             hz_ok;
   logic                             DRAIN_EX_valid;
   logic                             ex_offer;          // DRAIN_EX_valid, held off while tt_id replays
   logic                             EX_DRAIN_ready;
@@ -261,6 +282,10 @@ module tt_vpu_cii_wrapper_top
   logic [VLEN-1:0]                  vrf_p1_rddata;
   logic [VLEN-1:0]                  vrf_p2_rddata;
   logic [VLEN-1:0]                  vrf_vm0_rddata;
+  logic [VLEN-1:0]                  stg_rd_p0;
+  logic [VLEN-1:0]                  stg_rd_p1;
+  logic [VLEN-1:0]                  stg_rd_p2;
+  logic [VLEN-1:0]                  wbx_merge_data;
 
   // present the operand-staged instruction to tt_id.
   logic [31:0]                      read_issue_inst;
@@ -448,6 +473,8 @@ module tt_vpu_cii_wrapper_top
   always_comb begin
     f_op.tag   = iss_fifo_data[0].tag;
     f_op.instr = iss_fifo_data[0].instr;
+    //@req-spec-srcreuse.a5
+    f_op.hint  = SRC_REUSE ? iss_fifo_data[0].instr_src_valid[2:0] : 3'b000;
   end
 
   always_ff @(posedge clk or negedge reset_n) begin
@@ -521,14 +548,69 @@ module tt_vpu_cii_wrapper_top
                     (~d_op.instr.vtype.vma && ~d_op.instr.insn[25]) ||
                     vec_single_reg);
 
-    // dst_nm = number of writeback beats = BOOM's dest group size.
-    dec_ctl.dst_nm     = dec_uop.scalar_dest ? 5'd1 :
+    whole_nr = 5'(d_op.instr.insn[17:15]) + 5'd1;
+
+    //@req-spec-srcreuse.g9
+    dec_ctl.dst_nm     = (SRC_REUSE && whole_reg_move) ? whole_nr :
+                         dec_uop.scalar_dest ? 5'd1 :
                          (dec_uop.wdeop ? (lmul_beats << 1) : lmul_beats);
 
     // members to fetch for the current source (scalar is a single beat).
     dec_ctl.vs1_beats  = scalar_src ? 5'd1              : lmul_beats;  // VS1 / scalar
-    dec_ctl.vs2_beats  = vs2_wide   ? (lmul_beats << 1) : lmul_beats;  // VS2
+    dec_ctl.vs2_beats  = (SRC_REUSE && whole_reg_move) ? whole_nr :
+                         vs2_wide   ? (lmul_beats << 1) : lmul_beats;  // VS2
     dec_ctl.vs3_beats  = dec_ctl.dst_nm;                               // VS3 = dest group
+
+    sg_f6     = d_op.instr.insn[31:26];
+    sg_f3     = d_op.instr.insn[14:12];
+    sg_vs1sel = d_op.instr.insn[19:15];
+    sg_ivv = (sg_f3 == 3'd0);
+    sg_fvv = (sg_f3 == 3'd1);
+    sg_mvv = (sg_f3 == 3'd2);
+    sg_ivi = (sg_f3 == 3'd3);
+    sg_ivx = (sg_f3 == 3'd4);
+    sg_fvf = (sg_f3 == 3'd5);
+    sg_mvx = (sg_f3 == 3'd6);
+    src_n  = lmul_beats;
+    src_w  = (lmul_beats == 5'd8) ? 5'd8 : (lmul_beats << 1);
+    dst_d  = (dec_ctl.dst_nm > lmul_beats) ? dec_ctl.dst_nm : lmul_beats;
+    sg_red = (sg_mvv && sg_f6[5:3] == 3'd0) ||
+             (sg_fvv && (sg_f6 == 6'h01 || sg_f6 == 6'h03 || sg_f6 == 6'h05 || sg_f6 == 6'h07 ||
+                         sg_f6 == 6'h31 || sg_f6 == 6'h33)) ||
+             (sg_ivv && (sg_f6 == 6'h30 || sg_f6 == 6'h31));
+    sg_masklogic = sg_mvv && (sg_f6[5:3] == 3'd3);
+    sg_compress  = sg_mvv && (sg_f6 == 6'h17);
+    sg_vwx       = (sg_mvv || sg_fvv) && (sg_f6 == 6'h10);
+    sg_munary    = sg_mvv && (sg_f6 == 6'h14) &&
+                   (sg_vs1sel == 5'd1 || sg_vs1sel == 5'd2 || sg_vs1sel == 5'd3 || sg_vs1sel == 5'h10);
+    sg_wholemv   = sg_ivi && (sg_f6 == 6'h27);
+    sg_narrow    = ((sg_f6 >= 6'h2c) && (sg_f6 <= 6'h2f) && (sg_ivv || sg_ivi || sg_ivx)) ||
+                   ((sg_f6 == 6'h12) && sg_fvv && sg_vs1sel[4]);
+    sg_widevs2   = ((sg_mvv || sg_mvx) && (sg_f6 >= 6'h34) && (sg_f6 <= 6'h37)) ||
+                   ((sg_fvv || sg_fvf) && (sg_f6 == 6'h34 || sg_f6 == 6'h36));
+    sg_ei16      = sg_ivv && (sg_f6 == 6'h0e);
+    sg_widenoth  = ((sg_mvv || sg_mvx || sg_fvv || sg_fvf) && (sg_f6[5:4] == 2'd3)) ||
+                   (sg_fvv && (sg_f6 == 6'h12) && (sg_vs1sel[4:3] == 2'b01));
+
+    //@req-spec-srcreuse.g14
+    dec_ctl.rows_vs1 = dec_ctl.vs1_beats;
+    dec_ctl.rows_vs2 = dec_ctl.vs2_beats;
+    if (SRC_REUSE) begin
+      if      (sg_red || sg_masklogic || sg_compress) dec_ctl.rows_vs1 = 5'd1;
+      else if (sg_narrow || sg_widevs2)               dec_ctl.rows_vs1 = src_n;
+      else if (sg_ei16)                               dec_ctl.rows_vs1 = src_w;
+      else if (sg_widenoth)                           dec_ctl.rows_vs1 = src_n;
+      else                                            dec_ctl.rows_vs1 = dst_d;
+      if      (sg_red)                                dec_ctl.rows_vs2 = dst_d;
+      else if (sg_masklogic)                          dec_ctl.rows_vs2 = 5'd1;
+      else if (sg_compress)                           dec_ctl.rows_vs2 = dst_d;
+      else if (sg_vwx || sg_munary)                   dec_ctl.rows_vs2 = 5'd1;
+      else if (sg_wholemv)                            dec_ctl.rows_vs2 = whole_nr;
+      else if (sg_narrow || sg_widevs2)               dec_ctl.rows_vs2 = src_w;
+      else if (sg_ei16)                               dec_ctl.rows_vs2 = src_n;
+      else if (sg_widenoth)                           dec_ctl.rows_vs2 = src_n;
+      else                                            dec_ctl.rows_vs2 = dst_d;
+    end
 
     dec_ctl.en_vs1     = dec_uop.rf_rden0 || scalar_src;
     dec_ctl.en_vs2     = dec_uop.rf_rden1;
@@ -558,6 +640,25 @@ module tt_vpu_cii_wrapper_top
       dec_ctl.max_src_beats = dec_ctl.vs3_beats;
     if (dec_ctl.en_vm  && 5'd1 > dec_ctl.max_src_beats)
       dec_ctl.max_src_beats = 5'd1;
+
+    //@req-spec-srcreuse.a3
+    dec_ctl.h_vs1   = SRC_REUSE && dec_ctl.en_vs1 && !scalar_src && d_op.hint[0];
+    dec_ctl.h_vs2   = SRC_REUSE && dec_ctl.en_vs2 && d_op.hint[1];
+    dec_ctl.h_vs3   = SRC_REUSE && dec_ctl.en_vs3 && d_op.hint[2];
+    dec_ctl.req_vs1 = dec_ctl.en_vs1 && !dec_ctl.h_vs1;
+    dec_ctl.req_vs2 = dec_ctl.en_vs2 && !dec_ctl.h_vs2;
+    dec_ctl.req_vs3 = dec_ctl.en_vs3 && !dec_ctl.h_vs3;
+
+    //@req-spec-srcreuse.f11
+    dec_ctl.max_req_beats = 5'd0;
+    if (dec_ctl.req_vs1 && dec_ctl.vs1_beats > dec_ctl.max_req_beats)
+      dec_ctl.max_req_beats = dec_ctl.vs1_beats;
+    if (dec_ctl.req_vs2 && dec_ctl.vs2_beats > dec_ctl.max_req_beats)
+      dec_ctl.max_req_beats = dec_ctl.vs2_beats;
+    if (dec_ctl.req_vs3 && dec_ctl.vs3_beats > dec_ctl.max_req_beats)
+      dec_ctl.max_req_beats = dec_ctl.vs3_beats;
+    if (dec_ctl.en_vm  && 5'd1 > dec_ctl.max_req_beats)
+      dec_ctl.max_req_beats = 5'd1;
   end
 
 
@@ -566,16 +667,16 @@ module tt_vpu_cii_wrapper_top
   //   register: q_valid / q_op / q_ctl / q_sent      consumer: S_DRAIN
   /////////////////////////////////////////////////////////////////////////////
   assign  REQ_DEC_ready   = !q_valid || req_fire;
-  assign  REQ_DRAIN_valid = q_valid && ((q_sent >= q_ctl.max_src_beats) ||
-                                        (req_send && ({1'b0, q_sent} + 6'd1 >= {1'b0, q_ctl.max_src_beats})));
+  assign  REQ_DRAIN_valid = q_valid && ((q_sent >= q_ctl.max_req_beats) ||
+                                        (req_send && ({1'b0, q_sent} + 6'd1 >= {1'b0, q_ctl.max_req_beats})));
   assign  req_fire        = REQ_DRAIN_valid && DRAIN_REQ_ready;
 
-  assign  req_send        = q_valid && (q_sent < q_ctl.max_src_beats) && (req_credit_cnt != 0);
+  assign  req_send        = q_valid && (q_sent < q_ctl.max_req_beats) && (req_credit_cnt != 0);
 
   always_comb begin
-    src_en_vs1  = q_ctl.en_vs1 && (q_sent < q_ctl.vs1_beats);  // VS1 or scalar rs1
-    src_en_vs2  = q_ctl.en_vs2 && (q_sent < q_ctl.vs2_beats);  // VS2
-    src_en_vs3  = q_ctl.en_vs3 && (q_sent < q_ctl.vs3_beats);  // VS3 (3rd src / RMW / undisturbed old-dest)
+    src_en_vs1  = q_ctl.req_vs1 && (q_sent < q_ctl.vs1_beats);  // VS1 or scalar rs1
+    src_en_vs2  = q_ctl.req_vs2 && (q_sent < q_ctl.vs2_beats);  // VS2
+    src_en_vs3  = q_ctl.req_vs3 && (q_sent < q_ctl.vs3_beats);  // VS3 (3rd src / RMW / undisturbed old-dest)
     src_en_vm   = q_ctl.en_vm  && (q_sent == 5'd0);            // VM (v0 mask)
   end
 
@@ -610,7 +711,7 @@ module tt_vpu_cii_wrapper_top
   assign  DRAIN_REQ_ready = (pq_cnt != PQ_DEPTH);
   // Every accept gate must sit on the VALID side: tt_id accepts on (rts & rtr) alone,
   // so a ready-only gate lets it swallow an op with no wrapper bookkeeping.
-  assign  DRAIN_EX_valid  = n_valid && (n_rcvd >= n_ctl.max_src_beats) && !merge_block && lq_space_ok;
+  assign  DRAIN_EX_valid  = n_valid && (n_rcvd >= n_ctl.max_req_beats) && !merge_block && lq_space_ok && hz_ok;
   // A replaying tt_id still reads iss_op/rd_mem_p*/vrf_p* for the op in S_EX.
   assign  ex_offer        = DRAIN_EX_valid && !id_replay;
   assign  drain_fire      = ex_offer && EX_DRAIN_ready;
@@ -637,7 +738,7 @@ module tt_vpu_cii_wrapper_top
     pop_slot  = s_head;
     for (int k = NSLOT-1; k >= 0; k--) begin
       automatic logic [SLOT_W-1:0] idx = s_head + k[SLOT_W-1:0];
-      if ((k < s_cnt) && (s_popped[idx] < s_ctl[idx].max_src_beats)) begin
+      if ((k < s_cnt) && (s_popped[idx] < s_ctl[idx].max_req_beats)) begin
         pop_found = 1'b1;
         pop_slot  = idx;
       end
@@ -710,15 +811,18 @@ module tt_vpu_cii_wrapper_top
       //         later beats on lane 0 are NONE, so capture the scalar at beat 0).
       if (s_ctl[rcv_slot].scalar_src) begin
         if (s_rcvd[rcv_slot] == 5'd0) s_scalar[rcv_slot] <= dat_fifo_data[0].rsp_dat[63:0];
-      end else begin
+      end else if (!s_ctl[rcv_slot].h_vs1) begin
         s_p0[rcv_slot][s_rcvd[rcv_slot][CII_MEMBER_W-1:0]] <= dat_fifo_data[0].rsp_dat;
       end
       // lane 1: VS2  (wide -> up to 2*NM members)
-      s_p1[rcv_slot][s_rcvd[rcv_slot][CII_MEMBER_W-1:0]] <= dat_fifo_data[1].rsp_dat;
+      //@req-spec-srcreuse.f7
+      if (!s_ctl[rcv_slot].h_vs2)
+        s_p1[rcv_slot][s_rcvd[rcv_slot][CII_MEMBER_W-1:0]] <= dat_fifo_data[1].rsp_dat;
       // lane 2: VS3 / old-dest
-      s_p2[rcv_slot][s_rcvd[rcv_slot][CII_MEMBER_W-1:0]] <= s_ctl[rcv_slot].vs3_from_vs2 ?
-                                                           dat_fifo_data[1].rsp_dat :
-                                                           dat_fifo_data[2].rsp_dat;
+      if (s_ctl[rcv_slot].vs3_from_vs2 ? !s_ctl[rcv_slot].h_vs2 : !s_ctl[rcv_slot].h_vs3)
+        s_p2[rcv_slot][s_rcvd[rcv_slot][CII_MEMBER_W-1:0]] <= s_ctl[rcv_slot].vs3_from_vs2 ?
+                                                             dat_fifo_data[1].rsp_dat :
+                                                             dat_fifo_data[2].rsp_dat;
       // lane 3: v0 mask -- single register (member 0 only)
       if (s_rcvd[rcv_slot] == 5'd0) s_vm[rcv_slot] <= dat_fifo_data[3].rsp_dat;
     end
@@ -838,14 +942,222 @@ module tt_vpu_cii_wrapper_top
   // tt_vec always belong to the op whose instruction and decode bundle it is
   // looking at. (drain_fire implies ex_offer, so the accept cycle still
   // reads the staging set that is being copied into ex_* on this same edge.)
-  assign vrf_p0_rddata  = ex_offer ? stg_p0[rd_mem_p0[CII_MEMBER_W-1:0]] : ex_p0[rd_mem_p0[CII_MEMBER_W-1:0]];
-  assign vrf_p1_rddata  = ex_offer ? stg_p1[rd_mem_p1[CII_MEMBER_W-1:0]] : ex_p1[rd_mem_p1[CII_MEMBER_W-1:0]];
+  assign stg_rd_p0      = ex_offer ? stg_p0[rd_mem_p0[CII_MEMBER_W-1:0]] : ex_p0[rd_mem_p0[CII_MEMBER_W-1:0]];
+  assign stg_rd_p1      = ex_offer ? stg_p1[rd_mem_p1[CII_MEMBER_W-1:0]] : ex_p1[rd_mem_p1[CII_MEMBER_W-1:0]];
   // ...and the staging SET follows the mux too: rs2 lives in the VS2 set (lane 1),
   // which is already fetched, so this needs no extra source request.
-  assign vrf_p2_rddata  = p2_is_rs2
+  assign stg_rd_p2      = p2_is_rs2
     ? (ex_offer ? stg_p1[rd_mem_p2[CII_MEMBER_W-1:0]] : ex_p1[rd_mem_p2[CII_MEMBER_W-1:0]])
     : (ex_offer ? stg_p2[rd_mem_p2[CII_MEMBER_W-1:0]] : ex_p2[rd_mem_p2[CII_MEMBER_W-1:0]]);
   assign vrf_vm0_rddata = ex_offer ? stg_vm                              : ex_vm;
+
+  /////////////////////////////////////////////////////////////////////////////
+  // HXI source reuse: cached VRF, forwarding, pending bits and the accept gate
+  /////////////////////////////////////////////////////////////////////////////
+  function automatic logic [31:0] grp_mask(input logic [4:0] base, input logic [4:0] n);
+    logic [31:0] mk;
+    logic [4:0]  idx;
+    mk = '0;
+    for (int m = 0; m < MAX_MEMBERS; m++) begin
+      idx = base + 5'(m);
+      if (m < n) mk[idx] = 1'b1;
+    end
+    return mk;
+  endfunction
+
+  logic [VLEN-1:0]          cvrf [0:31];
+  logic [31:0]              ex_wr_pend;
+  logic [31:0]              cvrf_seen;
+  logic [4:0]               darn_by_lqid [0:LQ_DEPTH-1];
+  logic [4:0]               wbx_row_base;
+  logic                     wbx_hint2;
+
+  logic                     res_v   [0:3];
+  logic [4:0]               res_row [0:3];
+  logic [VLEN-1:0]          res_d   [0:3];
+  logic [LQ_DEPTH_LOG2-1:0] res_lq  [0:3];
+  logic [31:0]              emerg_mask;
+
+  logic                     rd_h0, rd_h1, rd_h2;
+  logic                     rd_v3v2;
+  logic [4:0]               rd_row0, rd_row1, rd_row2;
+  logic                     fwd_hit [0:2];
+  logic [VLEN-1:0]          fwd_d   [0:2];
+  logic                     merge_wr;
+  logic [4:0]               merge_row;
+
+  if (SRC_REUSE) begin : g_src_reuse
+
+    //@req-spec-srcreuse.f4
+    always_comb begin
+      res_lq[0] = vex_mem_lqid_1c;  res_d[0] = vex_mem_lqdata_1c;
+      res_lq[1] = vex_mem_lqid_2c;  res_d[1] = vex_mem_lqdata_2c;
+      res_lq[2] = vex_mem_lqid_3c;  res_d[2] = vex_mem_lqdata_3c;
+      res_lq[3] = vex_mem_lqid_div; res_d[3] = vex_mem_lqdata_div;
+      //@req-spec-srcreuse.f5
+      res_v[0]  = vex_mem_lqvld_1c  && (dstkind_by_lqid[vex_mem_lqid_1c]  == CII_DST_VEC);
+      res_v[1]  = vex_mem_lqvld_2c  && (dstkind_by_lqid[vex_mem_lqid_2c]  == CII_DST_VEC);
+      res_v[2]  = vex_mem_lqvld_3c  && (dstkind_by_lqid[vex_mem_lqid_3c]  == CII_DST_VEC);
+      res_v[3]  = vex_mem_lqvld_div && (dstkind_by_lqid[vex_mem_lqid_div] == CII_DST_VEC);
+      emerg_mask = '0;
+      for (int k = 0; k < 4; k++) begin
+        res_row[k] = darn_by_lqid[res_lq[k]];
+        if (res_v[k]) emerg_mask[res_row[k]] = 1'b1;
+      end
+    end
+
+    always_ff @(posedge clk) begin
+      if (drain_fire) begin
+        for (int m = 0; m < MAX_MEMBERS; m++) begin
+          if (m < n_ctl.dst_nm)
+            darn_by_lqid[(id_vpu_uop_packet.ldqid + m) % LQ_DEPTH] <= n_op.instr.insn[11:7] + 5'(m);
+        end
+      end
+      if (drain_fire && n_ctl.vec_single_reg && (n_ctl.dst_nm > 5'd1)) begin
+        wbx_row_base <= n_op.instr.insn[11:7];
+        wbx_hint2    <= n_ctl.h_vs3;
+      end
+    end
+
+    assign merge_wr  = wb_fire && wb_send_merge;
+    assign merge_row = wbx_row_base + wbx_member;
+
+    //@req-spec-srcreuse.f1
+    //@req-spec-srcreuse.f2
+    //@req-spec-srcreuse.f3
+    //@req-spec-srcreuse.f9
+    always_ff @(posedge clk) begin
+      for (int k = 0; k < 4; k++) begin
+        if (res_v[k]) cvrf[res_row[k]] <= res_d[k];
+      end
+      if (merge_wr) cvrf[merge_row] <= wbx_merge_data;
+    end
+
+    always_ff @(posedge clk or negedge reset_n) begin
+      if (!reset_n) begin
+        cvrf_seen <= '0;
+      end else begin
+        for (int k = 0; k < 4; k++) begin
+          if (res_v[k]) cvrf_seen[res_row[k]] <= 1'b1;
+        end
+        if (merge_wr) cvrf_seen[merge_row] <= 1'b1;
+      end
+    end
+
+    //@req-spec-srcreuse.g1
+    //@req-spec-srcreuse.g2
+    //@req-spec-srcreuse.g3
+    //@req-spec-srcreuse.g8
+    //@req-spec-srcreuse.g10
+    //@req-spec-srcreuse.g11
+    always_ff @(posedge clk or negedge reset_n) begin
+      if (!reset_n) begin
+        ex_wr_pend <= '0;
+      end else begin
+        for (int k = 0; k < 4; k++) begin
+          if (res_v[k]) ex_wr_pend[res_row[k]] <= 1'b0;
+        end
+        if (merge_wr) ex_wr_pend[merge_row] <= 1'b0;
+        if (drain_fire && (n_ctl.dst_kind == CII_DST_VEC)) begin
+          for (int m = 0; m < MAX_MEMBERS; m++) begin
+            if (m < n_ctl.dst_nm) ex_wr_pend[n_op.instr.insn[11:7] + 5'(m)] <= 1'b1;
+          end
+        end
+      end
+    end
+
+    wire [31:0] pend_raw = ex_wr_pend & ~(SRC_REUSE_FWD ? emerg_mask : 32'd0);
+    wire [31:0] raw_m0   = n_ctl.h_vs1 ? grp_mask(n_op.instr.insn[19:15], n_ctl.rows_vs1) : '0;
+    wire [31:0] raw_m1   = n_ctl.h_vs2 ? grp_mask(n_op.instr.insn[24:20], n_ctl.rows_vs2) : '0;
+    wire [31:0] raw_m2   = (n_ctl.h_vs3 && !n_ctl.vs3_from_vs2) ? grp_mask(n_op.instr.insn[11:7],  n_ctl.vs3_beats) : '0;
+    //@req-spec-srcreuse.g4
+    //@req-spec-srcreuse.g7
+    wire        raw_ok   = ((raw_m0 | raw_m1 | raw_m2) & pend_raw) == 32'd0;
+    //@req-spec-srcreuse.g12
+    //@req-spec-srcreuse.g13
+    wire        waw_ok   = (n_ctl.dst_kind != CII_DST_VEC) ||
+                           ((grp_mask(n_op.instr.insn[11:7], n_ctl.dst_nm) & pend_raw) == 32'd0);
+    assign hz_ok = raw_ok && waw_ok;
+
+    assign rd_h0   = ex_offer ? n_ctl.h_vs1 : x_ctl.h_vs1;
+    assign rd_h1   = ex_offer ? n_ctl.h_vs2 : x_ctl.h_vs2;
+    assign rd_h2   = ex_offer ? n_ctl.h_vs3 : x_ctl.h_vs3;
+    assign rd_v3v2 = ex_offer ? n_ctl.vs3_from_vs2 : x_ctl.vs3_from_vs2;
+
+    assign rd_row0 = id_vpu_uop_packet.rf_addrp0[4:0];
+    assign rd_row1 = id_vpu_uop_packet.rf_addrp1[4:0];
+    assign rd_row2 = p2_is_rs2 ? id_vpu_uop_packet.rf_addrp1[4:0] :
+                     rd_v3v2   ? (rd_mem_p2 + cur_insn[24:20])   :
+                                 id_vpu_uop_packet.rf_addrp2[4:0];
+
+    //@req-spec-srcreuse.f8
+    //@req-spec-srcreuse.f13
+    always_comb begin
+      for (int p = 0; p < 3; p++) begin
+        fwd_hit[p] = 1'b0;
+        fwd_d[p]   = '0;
+      end
+      if (SRC_REUSE_FWD && ex_offer) begin
+        for (int k = 0; k < 4; k++) begin
+          if (res_v[k] && (res_row[k] == rd_row0)) begin fwd_hit[0] = 1'b1; fwd_d[0] = fwd_d[0] | res_d[k]; end
+          if (res_v[k] && (res_row[k] == rd_row1)) begin fwd_hit[1] = 1'b1; fwd_d[1] = fwd_d[1] | res_d[k]; end
+          if (res_v[k] && (res_row[k] == rd_row2)) begin fwd_hit[2] = 1'b1; fwd_d[2] = fwd_d[2] | res_d[k]; end
+        end
+      end
+    end
+
+    //@req-spec-srcreuse.f6
+    //@req-spec-srcreuse.f12
+    //@req-spec-srcreuse.a10
+    assign vrf_p0_rddata = rd_h0 ? (fwd_hit[0] ? fwd_d[0] : cvrf[rd_row0]) : stg_rd_p0;
+    assign vrf_p1_rddata = rd_h1 ? (fwd_hit[1] ? fwd_d[1] : cvrf[rd_row1]) : stg_rd_p1;
+    assign vrf_p2_rddata = ((p2_is_rs2 || rd_v3v2) ? rd_h1 : rd_h2) ?
+                           (fwd_hit[2] ? fwd_d[2] : cvrf[rd_row2]) : stg_rd_p2;
+
+    //@req-spec-srcreuse.f10
+    assign wbx_merge_data = wbx_hint2 ? cvrf[merge_row] : wb_olddest[wbx_member[CII_MEMBER_W-1:0]];
+
+    wire rd_h_p2 = (p2_is_rs2 || rd_v3v2) ? rd_h1 : rd_h2;
+    always_ff @(posedge clk) begin
+      if (reset_n) begin
+        //@req-spec-srcreuse.a3
+        if (req_send && ((q_ctl.h_vs1 && (cii_intf.req_data[0].rsp_src_id != CII_SRC_NONE)) ||
+                         (q_ctl.h_vs2 && (cii_intf.req_data[1].rsp_src_id != CII_SRC_NONE)) ||
+                         (q_ctl.h_vs3 && (cii_intf.req_data[2].rsp_src_id != CII_SRC_NONE))))
+          $fdisplay(32'h8000_0002, "[vpu] ERROR src-request on a hinted lane tag=%0d", q_op.tag);
+        //@req-spec-srcreuse.g12
+        if (!SRC_REUSE_FWD && drain_fire && (n_ctl.dst_kind == CII_DST_VEC) &&
+            ((grp_mask(n_op.instr.insn[11:7], n_ctl.dst_nm) & emerg_mask) != 32'd0))
+          $fdisplay(32'h8000_0002, "[vpu] ERROR writer accepted onto an emerging row tag=%0d", n_op.tag);
+        //@req-spec-srcreuse.g4
+        if (drain_fire && !raw_ok)
+          $fdisplay(32'h8000_0002, "[vpu] ERROR accept with a pending hinted source tag=%0d", n_op.tag);
+        //@req-spec-srcreuse.f4
+        for (int a = 0; a < 4; a++) begin
+          for (int b = a + 1; b < 4; b++) begin
+            if (res_v[a] && res_v[b] && (res_row[a] == res_row[b]))
+              $fdisplay(32'h8000_0002, "[vpu] ERROR two result ports write cvrf row %0d", res_row[a]);
+          end
+        end
+        //@req-spec-srcreuse.f6
+        if (id_vex_rts && vex_id_rtr &&
+            ((rd_h0 && !cvrf_seen[rd_row0]) || (rd_h1 && !cvrf_seen[rd_row1]) || (rd_h_p2 && !cvrf_seen[rd_row2])))
+          $fdisplay(32'h8000_0002, "[vpu] WARN hinted read of a cvrf row never written: rows %0d %0d %0d",
+                    rd_row0, rd_row1, rd_row2);
+      end
+    end
+
+  end else begin : g_no_src_reuse
+
+    //@req-spec-srcreuse.f14
+    assign hz_ok          = 1'b1;
+    assign vrf_p0_rddata  = stg_rd_p0;
+    assign vrf_p1_rddata  = stg_rd_p1;
+    assign vrf_p2_rddata  = stg_rd_p2;
+    assign wbx_merge_data = wb_olddest[wbx_member[CII_MEMBER_W-1:0]];
+
+  end
+
 
 
   /////////////////////////////////////////////////////////////////////////////
@@ -941,7 +1253,7 @@ module tt_vpu_cii_wrapper_top
   assign cii_intf.wb_data[0] = wb_send_merge ?
     // Merge beat: write undisturbed old-dest member `wbx_member` (last on NM-1).
     '{ inst_tag      : wbx_tag,
-       wb_data       : wb_olddest[wbx_member[CII_MEMBER_W-1:0]],
+       wb_data       : wbx_merge_data,
        wb_dst_offset : wbx_member[CII_MEMBER_W-1:0],
        wb_wr_en      : 1'b1,
        wb_fp_flags   : '{ last     : (wbx_member == wbx_nm - 1'b1),
@@ -1394,8 +1706,8 @@ module tt_vpu_cii_wrapper_top
       if (fetch_fire)
         $fdisplay(32'h8000_0002, "[vpu] FETCH->DEC   tag=%0d insn=%08x", f_op.tag, f_op.instr.insn);
       if (dec_fire)
-        $fdisplay(32'h8000_0002, "[vpu] DEC->REQ     tag=%0d insn=%08x maxbeats=%0d dst_nm=%0d scalar=%0b redop=%0b",
-                 d_op.tag, d_op.instr.insn, dec_ctl.max_src_beats, dec_ctl.dst_nm,
+        $fdisplay(32'h8000_0002, "[vpu] DEC->REQ     tag=%0d insn=%08x maxbeats=%0d reqbeats=%0d hint=%0b dst_nm=%0d scalar=%0b redop=%0b",
+                 d_op.tag, d_op.instr.insn, dec_ctl.max_src_beats, dec_ctl.max_req_beats, d_op.hint, dec_ctl.dst_nm,
                  dec_ctl.scalar_src, dec_uop.reductop);
       if (req_fire)
         $fdisplay(32'h8000_0002, "[vpu] REQ->DRAIN   tag=%0d sent=%0d", q_op.tag, q_sent);
@@ -1446,6 +1758,17 @@ module tt_vpu_cii_wrapper_top
         $fdisplay(32'h8000_0002, "[vpu] resdv lqid=%0d data=%016x tag=%0d off=%0d last=%0b",
                  vex_mem_lqid_div, vex_mem_lqdata_div[63:0], tag_by_lqid[vex_mem_lqid_div],
                  dstoff_by_lqid[vex_mem_lqid_div], last_by_lqid[vex_mem_lqid_div]);
+      if (SRC_REUSE) begin
+        for (int k = 0; k < 4; k++) begin
+          if (res_v[k])
+            $fdisplay(32'h8000_0002, "[vpu]   cvrf wr port=%0d row=%0d data=%016x", k, res_row[k], res_d[k][63:0]);
+        end
+        if (merge_wr)
+          $fdisplay(32'h8000_0002, "[vpu]   cvrf wr merge row=%0d data=%016x", merge_row, wbx_merge_data[63:0]);
+        if (drain_fire || (n_valid && (n_rcvd >= n_ctl.max_req_beats) && !hz_ok))
+          $fdisplay(32'h8000_0002, "[vpu]   gate tag=%0d hint=%0b%0b%0b hz_ok=%0b pend=%08x",
+                    n_op.tag, n_ctl.h_vs3, n_ctl.h_vs2, n_ctl.h_vs1, hz_ok, ex_wr_pend);
+      end
       // The beat actually put on the CII writeback lane.
       if (wb_fire)
         $fdisplay(32'h8000_0002, "[vpu] WB %s tag=%0d off=%0d last=%0b data=%016x lqid=%0d rqcnt=%0d",
