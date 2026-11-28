@@ -1,0 +1,1142 @@
+family: srcreuse
+description: >
+  HXI source reuse: the reuse hint, its generation in vector rename, pre-readying, in-order
+  speculative IQ_V_ALU issue with branch kill, and the VPU cached register file with forwarding.
+spec_sources:
+  - docs_caracal/src/srcreuse.rst
+
+groups:
+  a: the reuse hint field and its semantics
+  b: hint generation in vector rename (VecMapTable)
+  c: pre-readying of hinted sources
+  d: IQ_V_ALU in-order speculative issue
+  e: speculation and kill
+  f: VPU cached register file and forwarding
+  g: VPU register hazards
+  h: per-slot source groups
+
+reqs:
+  - id: spec-srcreuse.a1
+    kind: interface
+    statement: >
+      The Issue packet must carry a src_reuse_hint with one bit per hintable source slot.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-hint
+      heading: "The reuse hint"
+      quote: >
+        The Issue packet carries a per-source hint, ``src_reuse_hint``, one bit per hintable source slot,
+
+  - id: spec-srcreuse.a2
+    kind: interface
+    statement: >
+      Bit n of src_reuse_hint must apply to Src-Request lane n.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-hint
+      heading: "The reuse hint"
+      quote: >
+        ordered ``{VM, VS3/STALE_VD, VS2, VS1}`` so that bit *n* applies to
+        Src-Request lane *n*.
+
+  - id: spec-srcreuse.a3
+    kind: function
+    statement: >
+      The VPU must not send a Src-Request for a source slot whose hint bit is set.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-hint
+      heading: "The reuse hint"
+      quote: >
+        The VPU **must never** send a Src-Request for a slot whose hint bit is set.
+
+  - id: spec-srcreuse.a4
+    kind: function
+    statement: >
+      The host must drive the VM bit of src_reuse_hint to zero.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-hint
+      heading: "The reuse hint"
+      quote: >
+        **The VM bit is always zero.**
+
+  - id: spec-srcreuse.a5
+    kind: function
+    statement: >
+      The VPU must always pull the v0 mask operand from the host.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-hint
+      heading: "The reuse hint"
+      quote: >
+        ``v0`` as
+        the mask is always pulled from the host.
+
+  - id: spec-srcreuse.a6
+    kind: function
+    statement: >
+      The host must hint a source slot only if every register of its group qualifies.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-hint
+      heading: "The reuse hint"
+      quote: >
+        A slot is hinted only if every register of its group
+        qualifies.
+
+  - id: spec-srcreuse.a7
+    kind: function
+    statement: >
+      A cached register value must be consumed by at most one hinted source.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-hint
+      heading: "The reuse hint"
+      quote: >
+        that
+        cached value may be consumed by exactly one hinted source.
+
+  - id: spec-srcreuse.a8
+    kind: function
+    statement: >
+      The host must hint both slots of one instruction that name the same architectural register.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-hint
+      heading: "The reuse hint"
+      quote: >
+        Two source slots of one instruction that name the same architectural register count as one use and are
+        both hinted.
+
+  - id: spec-srcreuse.a9
+    kind: function
+    statement: >
+      The host must never hint the scalar operand slot.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-hint
+      heading: "The reuse hint"
+      quote: >
+        The scalar operand slot is never hinted.
+
+  - id: spec-srcreuse.a10
+    kind: function
+    statement: >
+      The VPU read of a hinted operand must not destroy or invalidate the cached value.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-hint
+      heading: "The reuse hint"
+      quote: >
+        The VPU read of a hinted operand does not destroy or invalidate the cached value.
+
+  - id: spec-srcreuse.b1
+    kind: structure
+    statement: >
+      The vector map table must generate the hint at rename in program order.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-rename
+      heading: "Hint generation in vector rename"
+      quote: >
+        The hint is generated at rename, in program order, by the vector map table (``VecMapTable``).
+
+  - id: spec-srcreuse.b2
+    kind: structure
+    statement: >
+      The vector map table must keep a cop bit per architectural vector register.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-rename
+      heading: "Hint generation in vector rename"
+      quote: >
+        ``cop``, set when the most recent producer of the register is an HXI uop with a vector destination
+
+  - id: spec-srcreuse.b3
+    kind: structure
+    statement: >
+      The vector map table must keep a used bit per architectural vector register.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-rename
+      heading: "Hint generation in vector rename"
+      quote: >
+        ``used``, set when a hinted consumer has claimed the cached copy.
+
+  - id: spec-srcreuse.b4
+    kind: structure
+    statement: >
+      The cop and used bits must be held in arrays separate from the physical register map.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-rename
+      heading: "Hint generation in vector rename"
+      quote: >
+        The ``cop`` and ``used`` bits are held in arrays separate from the physical register map
+
+  - id: spec-srcreuse.b5
+    kind: function
+    statement: >
+      The cop and used bits must be snapshotted on every branch snapshot.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-rename
+      heading: "Hint generation in vector rename"
+      quote: >
+        The ``cop`` and ``used`` bits are snapshotted on every branch snapshot
+
+  - id: spec-srcreuse.b6
+    kind: function
+    statement: >
+      The cop and used bits must be restored with the map table on a branch mispredict.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-rename
+      heading: "Hint generation in vector rename"
+      quote: >
+        and are restored with the map
+        table on a branch mispredict.
+
+  - id: spec-srcreuse.b7
+    kind: structure
+    statement: >
+      The committed map table must not hold cop or used.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-rename
+      heading: "Hint generation in vector rename"
+      quote: >
+        The committed map table does not hold ``cop`` or ``used``.
+
+  - id: spec-srcreuse.b8
+    kind: function
+    statement: >
+      The map table must clear every cop bit on a ROB-head flush.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-rename
+      heading: "Hint generation in vector rename"
+      quote: >
+        On a ROB-head flush every ``cop`` bit is cleared.
+
+  - id: spec-srcreuse.b9
+    kind: function
+    statement: >
+      A renamed HXI uop with a vector destination must set cop on every register of its destination group.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-rename
+      heading: "Hint generation in vector rename"
+      quote: >
+        A renamed HXI uop with a vector destination sets ``cop`` and clears ``used`` on every register of its
+        destination group.
+
+  - id: spec-srcreuse.b10
+    kind: function
+    statement: >
+      A renamed HXI uop with a vector destination must clear used on every register of its destination group.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-rename
+      heading: "Hint generation in vector rename"
+      quote: >
+        A renamed HXI uop with a vector destination sets ``cop`` and clears ``used`` on every register of its
+        destination group.
+
+  - id: spec-srcreuse.b11
+    kind: function
+    statement: >
+      Any other vector writer of a register must clear its cop bit.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-rename
+      heading: "Hint generation in vector rename"
+      quote: >
+        Any other vector writer of a register clears its ``cop`` bit.
+
+  - id: spec-srcreuse.b12
+    kind: function
+    statement: >
+      The map table must hint a consumer slot when the consumer is an HXI uop and every register of the slot group has cop set and used clear.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-rename
+      heading: "Hint generation in vector rename"
+      quote: >
+        A consumer slot is hinted when the consumer is an HXI uop and every register of the slot's group has
+        ``cop`` set and ``used`` clear.
+
+  - id: spec-srcreuse.b13
+    kind: function
+    statement: >
+      The map table must set used on every register of a hinted slot group.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-rename
+      heading: "Hint generation in vector rename"
+      quote: >
+        Hinting a slot sets ``used`` on every register of the slot's group.
+
+  - id: spec-srcreuse.b14
+    kind: function
+    statement: >
+      The cop and used updates must take effect only for a lane that dispatches in that cycle.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-rename
+      heading: "Hint generation in vector rename"
+      quote: >
+        The claim of ``used`` and the update of ``cop`` take effect only for a lane that dispatches in that cycle.
+
+  - id: spec-srcreuse.b15
+    kind: function
+    statement: >
+      A lane that does not dispatch must leave cop and used unchanged.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-rename
+      heading: "Hint generation in vector rename"
+      quote: >
+        A lane that does not dispatch leaves both bits unchanged.
+
+  - id: spec-srcreuse.b16
+    kind: function
+    statement: >
+      A younger lane in a rename bundle must observe the cop and used updates of the older lanes of the same bundle.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-rename
+      heading: "Hint generation in vector rename"
+      quote: >
+        A younger lane in a rename bundle observes the ``cop`` and ``used`` updates of the older lanes of the same bundle.
+
+  - id: spec-srcreuse.b17
+    kind: function
+    statement: >
+      The map table must never hint a non-HXI consumer.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-rename
+      heading: "Hint generation in vector rename"
+      quote: >
+        A non-HXI consumer, such as a vector load or store, is never hinted and never sets ``used``.
+
+  - id: spec-srcreuse.b18
+    kind: function
+    statement: >
+      A non-HXI consumer must never set used.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-rename
+      heading: "Hint generation in vector rename"
+      quote: >
+        A non-HXI consumer, such as a vector load or store, is never hinted and never sets ``used``.
+
+  - id: spec-srcreuse.b19
+    kind: function
+    statement: >
+      An HXI uop with a scalar destination must not set cop.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-rename
+      heading: "Hint generation in vector rename"
+      quote: >
+        An HXI uop with a scalar destination consumes sources but does not set ``cop``.
+
+  - id: spec-srcreuse.b22
+    kind: function
+    statement: >
+      The host must clear every cop bit after the map restore on a mispredict of a branch under which an HXI uop was issued.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-rename
+      heading: "Hint generation in vector rename"
+      quote: >
+        On a branch mispredict of a branch under which an HXI uop was issued, the host clears every ``cop`` bit after
+        the map restore.
+
+  - id: spec-srcreuse.b23
+    kind: function
+    statement: >
+      A shared HXI uop must never be hinted.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-rename
+      heading: "Hint generation in vector rename"
+      quote: >
+        A shared HXI uop, the coprocessor half of a segmented store, is never hinted and never claims ``used``.
+
+  - id: spec-srcreuse.b25
+    kind: function
+    statement: >
+      A shared HXI uop must never claim used.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-rename
+      heading: "Hint generation in vector rename"
+      quote: >
+        A shared HXI uop, the coprocessor half of a segmented store, is never hinted and never claims ``used``.
+
+  - id: spec-srcreuse.b24
+    kind: function
+    statement: >
+      A shared HXI uop must clear every cop bit.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-rename
+      heading: "Hint generation in vector rename"
+      quote: >
+        It
+        clears every ``cop`` bit, because the VPU writes the result of that instruction to the cached register file
+        under its own ``vd`` field and not under an architectural destination of the host.
+
+  - id: spec-srcreuse.b21
+    kind: interface
+    statement: >
+      The hint must be carried to the Issue packet in a src_reuse_hint field of the micro-op.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-rename
+      heading: "Hint generation in vector rename"
+      quote: >
+        The hint is carried in a ``src_reuse_hint`` field of the micro-op to the Issue packet.
+
+  - id: spec-srcreuse.c1
+    kind: function
+    statement: >
+      A source whose most recent producer is an HXI uop must be marked ready when its consumer is allocated into IQ_V_ALU.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-preready
+      heading: "Pre-readying"
+      quote: >
+        is marked
+        ready when the consuming uop is allocated into ``IQ_V_ALU``.
+
+  - id: spec-srcreuse.c2
+    kind: function
+    statement: >
+      Pre-readying must override both the busy-table result and the in-bundle dependence bypass.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-preready
+      heading: "Pre-readying"
+      quote: >
+        Pre-readying overrides both the busy-table result and the in-bundle dependence bypass for that source.
+
+  - id: spec-srcreuse.c3
+    kind: function
+    statement: >
+      The VM source must never be pre-readied.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-preready
+      heading: "Pre-readying"
+      quote: >
+        The VM source is never pre-readied.
+
+  - id: spec-srcreuse.c4
+    kind: function
+    statement: >
+      An unhinted source must be ready only when its physical register has been written back to the host.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-preready
+      heading: "Pre-readying"
+      quote: >
+        An unhinted source follows the normal rule: it is ready only when its physical register has been written back to the host.
+
+  - id: spec-srcreuse.c5
+    kind: structure
+    statement: >
+      Pre-readying must be performed in VecRenameSpace.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-preready
+      heading: "Pre-readying"
+      quote: >
+        Pre-readying is performed in ``VecRenameSpace``
+
+  - id: spec-srcreuse.c6
+    kind: function
+    statement: >
+      IQ_V_ALU must issue an instruction only when all of its sources are ready.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-preready
+      heading: "Pre-readying"
+      quote: >
+        ``IQ_V_ALU`` still issues an instruction only when all of its sources are ready.
+
+  - id: spec-srcreuse.d1
+    kind: function
+    statement: >
+      IQ_V_ALU must grant strictly in program order.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-issue
+      heading: "``IQ_V_ALU``: in-order and speculative"
+      quote: >
+        ``IQ_V_ALU`` must grant strictly in program order, presenting only its oldest entry.
+
+  - id: spec-srcreuse.d2
+    kind: function
+    statement: >
+      IQ_V_ALU must present only its oldest entry.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-issue
+      heading: "``IQ_V_ALU``: in-order and speculative"
+      quote: >
+        ``IQ_V_ALU`` must grant strictly in program order, presenting only its oldest entry.
+
+  - id: spec-srcreuse.d3
+    kind: function
+    statement: >
+      IQ_V_ALU must not gate eligibility on the point of no return.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-issue
+      heading: "``IQ_V_ALU``: in-order and speculative"
+      quote: >
+        ``IQ_V_ALU`` must not gate eligibility on the point of no return.
+
+  - id: spec-srcreuse.d4
+    kind: function
+    statement: >
+      The VPU must consume Issue packets in the order the host issued them.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-issue
+      heading: "``IQ_V_ALU``: in-order and speculative"
+      quote: >
+        The VPU consumes Issue packets in the order the host issued them.
+
+  - id: spec-srcreuse.e1
+    kind: function
+    statement: >
+      The host must discard the effects of killed instructions.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-kill
+      heading: "Speculation and kill"
+      quote: >
+        The host must discard the effects of killed instructions.
+
+  - id: spec-srcreuse.e2
+    kind: structure
+    statement: >
+      Every side-table entry must carry the instruction's branch mask.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-kill
+      heading: "Speculation and kill"
+      quote: >
+        Every side-table entry carries the instruction's branch mask, updated like any other branch mask.
+
+  - id: spec-srcreuse.e3
+    kind: function
+    statement: >
+      On a branch mispredict the host must mark killed every live HXI tag whose branch mask matches the mispredicted branch.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-kill
+      heading: "Speculation and kill"
+      quote: >
+        On a branch mispredict the host must mark killed every live HXI tag whose branch mask matches the mispredicted branch.
+
+  - id: spec-srcreuse.e4
+    kind: function
+    statement: >
+      The host must drain a killed tag's Src-Requests with don't-care Src-Data.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-kill
+      heading: "Speculation and kill"
+      quote: >
+        its Src-Requests are drained with don't-care Src-Data
+
+  - id: spec-srcreuse.e5
+    kind: function
+    statement: >
+      The host must drop a killed tag's Writeback with no register file write, ROB clear, group-done or flag accrual.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-kill
+      heading: "Speculation and kill"
+      quote: >
+        its
+        Writeback is dropped with no register file write, no ROB clear, no group-done and no flag accrual.
+
+  - id: spec-srcreuse.e6
+    kind: function
+    statement: >
+      The host must free a killed tag on its dropped last Writeback beat.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-kill
+      heading: "Speculation and kill"
+      quote: >
+        A killed tag is freed on its dropped last Writeback beat.
+
+  - id: spec-srcreuse.e7
+    kind: function
+    statement: >
+      The host must drop the late Writeback of a killed instruction by tag.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-kill
+      heading: "Speculation and kill"
+      quote: >
+        The host must drop the late Writeback of a killed instruction by tag
+
+  - id: spec-srcreuse.e8
+    kind: structure
+    statement: >
+      The host must track, for each unresolved branch, whether an HXI uop has been issued while that branch was unresolved.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-kill
+      heading: "Speculation and kill"
+      quote: >
+        The host tracks, for each unresolved branch, whether an HXI uop has been issued while that branch was
+        unresolved.
+
+  - id: spec-srcreuse.e9
+    kind: function
+    statement: >
+      A branch's HXI-issued tracking bit must clear when the branch resolves.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-kill
+      heading: "Speculation and kill"
+      quote: >
+        A branch resolves when its resolution is broadcast, and its tracking bit clears then.
+
+  - id: spec-srcreuse.f1
+    kind: structure
+    statement: >
+      The VPU must contain a cached vector register file of 32 registers, each VLEN wide, indexed by architectural register number.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-vpu
+      heading: "The VPU cached register file and forwarding"
+      quote: >
+        The VPU must contain a cached vector register file of 32 registers, each ``VLEN`` wide, indexed by architectural register number.
+
+  - id: spec-srcreuse.f2
+    kind: timing
+    statement: >
+      The cached register file must be written from the VPU result ports at the cycle a result emerges.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-vpu
+      heading: "The VPU cached register file and forwarding"
+      quote: >
+        The cached register file must be written from the VPU result ports at the cycle a result emerges
+
+  - id: spec-srcreuse.f3
+    kind: function
+    statement: >
+      The cached register file write must not wait for host Writeback credit.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-vpu
+      heading: "The VPU cached register file and forwarding"
+      quote: >
+        must not
+        wait for host Writeback credit.
+
+  - id: spec-srcreuse.f4
+    kind: structure
+    statement: >
+      The cached register file must have one write port for each result port.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-vpu
+      heading: "The VPU cached register file and forwarding"
+      quote: >
+        The cached register file must have one write port for each result port, so that results emerging in the same cycle are all written.
+
+  - id: spec-srcreuse.f5
+    kind: function
+    statement: >
+      A result whose destination kind is not a vector register must not write the cached register file.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-vpu
+      heading: "The VPU cached register file and forwarding"
+      quote: >
+        A result whose destination kind is not a vector register must not write the cached register file.
+
+  - id: spec-srcreuse.f6
+    kind: function
+    statement: >
+      The VPU must supply each hinted operand from the cached register file at the operand read.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-vpu
+      heading: "The VPU cached register file and forwarding"
+      quote: >
+        The VPU must supply each hinted operand from the cached register file at the operand read
+
+  - id: spec-srcreuse.f7
+    kind: function
+    statement: >
+      The VPU must not stage a hinted operand.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-vpu
+      heading: "The VPU cached register file and forwarding"
+      quote: >
+        and must not stage it.
+
+  - id: spec-srcreuse.f8
+    kind: timing
+    statement: >
+      The VPU must forward a result emerging in a cycle to a hinted operand read of the same architectural register in that same cycle.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-vpu
+      heading: "The VPU cached register file and forwarding"
+      quote: >
+        The VPU must forward a result emerging in a cycle to a hinted operand read of the same architectural register in that same cycle.
+
+  - id: spec-srcreuse.f9
+    kind: function
+    statement: >
+      A vec_single_reg merge beat write must update the cached register file row it writes.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-vpu
+      heading: "The VPU cached register file and forwarding"
+      quote: >
+        A write of a vec_single_reg merge beat must update the cached register file row it writes.
+
+  - id: spec-srcreuse.g1
+    kind: structure
+    statement: >
+      The VPU must keep one pending bit per architectural register.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-hazards
+      heading: "VPU register hazards"
+      quote: >
+        The VPU must keep one pending bit per architectural register, set when a writer is accepted into execution and
+        cleared when that register's result is written to the cached register file.
+
+  - id: spec-srcreuse.g2
+    kind: function
+    statement: >
+      The VPU must set a register pending bit when a writer is accepted into execution.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-hazards
+      heading: "VPU register hazards"
+      quote: >
+        The VPU must keep one pending bit per architectural register, set when a writer is accepted into execution and
+        cleared when that register's result is written to the cached register file.
+
+  - id: spec-srcreuse.g3
+    kind: function
+    statement: >
+      The VPU must clear a register pending bit when its result is written to the cached register file.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-hazards
+      heading: "VPU register hazards"
+      quote: >
+        The VPU must keep one pending bit per architectural register, set when a writer is accepted into execution and
+        cleared when that register's result is written to the cached register file.
+
+  - id: spec-srcreuse.g4
+    kind: function
+    statement: >
+      The VPU must not accept an instruction whose hinted source registers are pending unless the result for that register emerges in that cycle.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-hazards
+      heading: "VPU register hazards"
+      quote: >
+        The VPU must not accept into execution an instruction whose hinted source registers are pending, unless the result for that register emerges in that cycle.
+
+  - id: spec-srcreuse.g6
+    kind: function
+    statement: >
+      The VPU must accept instructions into execution in program order.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-hazards
+      heading: "VPU register hazards"
+      quote: >
+        A write-after-read hazard on the cached register file cannot occur, because instructions are accepted in order.
+
+  - id: spec-srcreuse.c7
+    kind: function
+    statement: >
+      All members of a pre-readied source group must be marked ready.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-preready
+      heading: "Pre-readying"
+      quote: >
+        All members of a pre-readied source group are marked ready.
+
+  - id: spec-srcreuse.c8
+    kind: function
+    statement: >
+      A set hint bit for the third source slot must pre-ready both the third source and the old destination of the uop.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-preready
+      heading: "Pre-readying"
+      quote: >
+        A set hint bit for the third source slot pre-readies both the third source and the old destination of the uop, because both name the destination register group.
+
+  - id: spec-srcreuse.c9
+    kind: function
+    statement: >
+      Pre-readying must be enabled by configuration, and when disabled every source must follow the normal rule.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-preready
+      heading: "Pre-readying"
+      quote: >
+        Pre-readying is enabled by configuration. When it is disabled every source follows the normal rule.
+
+  - id: spec-srcreuse.f10
+    kind: function
+    statement: >
+      The data of a vec_single_reg merge beat whose old-destination slot is hinted must come from the cached register file.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-vpu
+      heading: "The VPU cached register file and forwarding"
+      quote: >
+        The data of a vec_single_reg merge beat whose old-destination slot is hinted must come from the cached register file.
+
+  - id: spec-srcreuse.f11
+    kind: function
+    statement: >
+      An instruction with no unhinted source slot must be accepted into execution without sending any Src-Request.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-vpu
+      heading: "The VPU cached register file and forwarding"
+      quote: >
+        An instruction with no unhinted source slot must be accepted into execution without sending any Src-Request.
+
+  - id: spec-srcreuse.f12
+    kind: function
+    statement: >
+      For a whole-register move and for an instruction that carries its second addend on the third read port, the VS2 hint must govern the third read port.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-vpu
+      heading: "The VPU cached register file and forwarding"
+      quote: >
+        For a whole-register move and for an instruction that carries its second addend on the third read port, the VS2 hint governs the third read port.
+
+  - id: spec-srcreuse.f13
+    kind: function
+    statement: >
+      Result forwarding must be enabled by configuration, and when disabled a hinted operand must be read from the cached register file only and an instruction whose hinted source result emerges in its accept cycle must be accepted one cycle later.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-vpu
+      heading: "The VPU cached register file and forwarding"
+      quote: >
+        Result forwarding is enabled by configuration. When it is disabled, a hinted operand is read from the cached register file only, and an instruction whose hinted source result emerges in its accept cycle is accepted one cycle later.
+
+  - id: spec-srcreuse.f14
+    kind: function
+    statement: >
+      With source reuse disabled the VPU must behave as a VPU without a cached register file and must add no stall.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-vpu
+      heading: "The VPU cached register file and forwarding"
+      quote: >
+        With source reuse disabled the VPU must behave as a VPU without a cached register file and must add no stall.
+
+  - id: spec-srcreuse.g7
+    kind: function
+    statement: >
+      The pending check of a hinted source must cover every register of the source group.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-hazards
+      heading: "VPU register hazards"
+      quote: >
+        The pending check of a hinted source must cover every register of the source group.
+
+  - id: spec-srcreuse.g8
+    kind: function
+    statement: >
+      A destination register of a vec_single_reg instruction must stay pending until its merge beat is written to the cached register file.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-hazards
+      heading: "VPU register hazards"
+      quote: >
+        A destination register of a vec_single_reg instruction must stay pending until its merge beat is written to the cached register file.
+
+  - id: spec-srcreuse.g9
+    kind: function
+    statement: >
+      A whole-register move must read and write the number of registers encoded in its instruction word, regardless of the vector register group multiplier in force.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-hazards
+      heading: "VPU register hazards"
+      quote: >
+        A whole-register move must read and write the number of registers encoded in its instruction word, regardless of the vector register group multiplier in force.
+
+  - id: spec-srcreuse.g10
+    kind: function
+    statement: >
+      The pending check and the pending bits of a whole-register move must cover only the registers that the move reads and writes.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-hazards
+      heading: "VPU register hazards"
+      quote: >
+        The pending check and the pending bits of a whole-register move must cover only the registers that the move reads and writes.
+
+  - id: spec-srcreuse.g11
+    kind: function
+    statement: >
+      A pending bit must be set only for a register that the accepted instruction writes.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-hazards
+      heading: "VPU register hazards"
+      quote: >
+        A pending bit must be set only for a register that the accepted instruction writes.
+
+  - id: spec-srcreuse.g12
+    kind: function
+    statement: >
+      The VPU must not accept an instruction whose destination registers are pending, unless result forwarding is enabled and the result for that register emerges in that cycle.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-hazards
+      heading: "VPU register hazards"
+      quote: >
+        The VPU must not accept into execution an instruction whose destination registers are pending, unless result forwarding is enabled and the result for that register emerges in that cycle.
+
+  - id: spec-srcreuse.g13
+    kind: function
+    statement: >
+      When a writer is accepted in the same cycle that the result of an earlier writer of the same register emerges, the register must remain pending for the new writer.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-hazards
+      heading: "VPU register hazards"
+      quote: >
+        When a writer is accepted in the same cycle that the result of an earlier writer of the same register emerges, the register must remain pending for the new writer.
+
+  - id: spec-srcreuse.h1
+    kind: function
+    statement: >
+      The group of a source slot must be the set of registers the instruction reads through that slot.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-slotgroup
+      heading: "Source slot groups"
+      quote: >
+        The group of a source slot is the set of registers the instruction reads through that slot.
+
+  - id: spec-srcreuse.h2
+    kind: function
+    statement: >
+      The group of a source slot must be determined per slot, so that two slots of one instruction may have groups of different size.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-slotgroup
+      heading: "Source slot groups"
+      quote: >
+        The group is determined per slot, so two slots of one instruction may have groups of different size.
+
+  - id: spec-srcreuse.h3
+    kind: function
+    statement: >
+      A source slot that the instruction reads as one register must have a group of one register whatever the vector register group multiplier.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-slotgroup
+      heading: "Source slot groups"
+      quote: >
+        A slot that the instruction reads as one register has a group of one register, whatever the multiplier.
+
+  - id: spec-srcreuse.h4
+    kind: function
+    statement: >
+      The reduction vs1, the vs2 of vmv.x.s, vfmv.f.s, vcpop, vfirst, vmsbf, vmsof, vmsif and viota, both mask-logical sources and the vcompress mask vs1 must each have a group of one register.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-slotgroup
+      heading: "Source slot groups"
+      quote: >
+        These slots are the first-element source ``vs1`` of a reduction including a widening reduction, the ``vs2`` of ``vmv.x.s``, ``vfmv.f.s``, ``vcpop`` and ``vfirst``, the ``vs2`` of ``vmsbf``, ``vmsof``, ``vmsif`` and ``viota``, both sources of a mask-logical instruction, and the mask source ``vs1`` of ``vcompress``.
+
+  - id: spec-srcreuse.h5
+    kind: function
+    statement: >
+      The vs2 slot of a narrowing instruction must span twice the multiplier register count, capped at eight registers.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-slotgroup
+      heading: "Source slot groups"
+      quote: >
+        The ``vs2`` slot of a narrowing instruction spans twice *N* registers, capped at eight.
+
+  - id: spec-srcreuse.h6
+    kind: function
+    statement: >
+      The vs2 slot of a widening instruction with a wide vs2 operand must span twice the multiplier register count, capped at eight registers.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-slotgroup
+      heading: "Source slot groups"
+      quote: >
+        The ``vs2`` slot of a widening instruction whose ``vs2`` operand is wide, the ``.wv`` and ``.wx`` forms, spans twice *N* registers, capped at eight.
+
+  - id: spec-srcreuse.h7
+    kind: function
+    statement: >
+      The index slot vs1 of vrgatherei16 must span twice the multiplier register count, capped at eight registers.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-slotgroup
+      heading: "Source slot groups"
+      quote: >
+        The index slot ``vs1`` of ``vrgatherei16`` spans twice *N* registers, capped at eight.
+
+  - id: spec-srcreuse.h8
+    kind: function
+    statement: >
+      The vs1 and vs2 slots of a widening instruction other than the wide-vs2 forms must span the multiplier register count.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-slotgroup
+      heading: "Source slot groups"
+      quote: >
+        The ``vs1`` and ``vs2`` slots of any other widening instruction span *N* registers.
+
+  - id: spec-srcreuse.h9
+    kind: function
+    statement: >
+      The vs2 slot of a whole-register move must span the number of registers encoded in its instruction word whatever the multiplier.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-slotgroup
+      heading: "Source slot groups"
+      quote: >
+        The ``vs2`` slot of a whole-register move spans the number of registers encoded in its instruction word, whatever the multiplier.
+
+  - id: spec-srcreuse.h10
+    kind: function
+    statement: >
+      The group of the old-destination slot must be the destination group of the instruction.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-slotgroup
+      heading: "Source slot groups"
+      quote: >
+        The group of the old-destination slot is the destination group of the instruction.
+
+  - id: spec-srcreuse.h11
+    kind: function
+    statement: >
+      The group of any other source slot must be the larger of the destination group and the multiplier register count.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-slotgroup
+      heading: "Source slot groups"
+      quote: >
+        The group of any other source slot is the larger of the destination group and *N*.
+
+  - id: spec-srcreuse.h12
+    kind: function
+    statement: >
+      A hinted slot must set used only on the registers of its own group.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-slotgroup
+      heading: "Source slot groups"
+      quote: >
+        A hinted slot sets ``used`` only on the registers of its own group.
+
+  - id: spec-srcreuse.g14
+    kind: function
+    statement: >
+      The pending check of a hinted source must cover the registers of that source group and no others.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-hazards
+      heading: "VPU register hazards"
+      quote: >
+        The pending check of a hinted source must cover the registers of that source's group and no others.
+
+  - id: spec-srcreuse.g15
+    kind: function
+    statement: >
+      A cached register file row outside the group of a hinted source must neither delay the acceptance of the instruction nor change its result.
+    source:
+      file: docs_caracal/src/srcreuse.rst
+      anchor: srcreuse-hazards
+      heading: "VPU register hazards"
+      quote: >
+        A cached register file row outside the group of a hinted source must not delay the acceptance of the instruction and must not change its result.
+
+coverage:
+  - file: docs_caracal/src/srcreuse.rst
+    heading: "HXI Source Reuse"
+    anchor: srcreuse
+    skipped: non-normative framing; it states which earlier positions the chapter replaces and carries no obligation of its own
+  - file: docs_caracal/src/srcreuse.rst
+    heading: "The reuse hint"
+    anchor: srcreuse-hint
+    reqs: [spec-srcreuse.a1, spec-srcreuse.a2, spec-srcreuse.a3, spec-srcreuse.a4, spec-srcreuse.a5, spec-srcreuse.a6, spec-srcreuse.a7, spec-srcreuse.a8, spec-srcreuse.a9, spec-srcreuse.a10]
+  - file: docs_caracal/src/srcreuse.rst
+    heading: "Source slot groups"
+    anchor: srcreuse-slotgroup
+    reqs: [spec-srcreuse.h1, spec-srcreuse.h2, spec-srcreuse.h3, spec-srcreuse.h4, spec-srcreuse.h5, spec-srcreuse.h6, spec-srcreuse.h7, spec-srcreuse.h8, spec-srcreuse.h9, spec-srcreuse.h10, spec-srcreuse.h11, spec-srcreuse.h12]
+  - file: docs_caracal/src/srcreuse.rst
+    heading: "Hint generation in vector rename"
+    anchor: srcreuse-rename
+    reqs: [spec-srcreuse.b1, spec-srcreuse.b2, spec-srcreuse.b3, spec-srcreuse.b4, spec-srcreuse.b5, spec-srcreuse.b6, spec-srcreuse.b7, spec-srcreuse.b8, spec-srcreuse.b9, spec-srcreuse.b10, spec-srcreuse.b11, spec-srcreuse.b12, spec-srcreuse.b13, spec-srcreuse.b14, spec-srcreuse.b15, spec-srcreuse.b16, spec-srcreuse.b17, spec-srcreuse.b18, spec-srcreuse.b19, spec-srcreuse.b21, spec-srcreuse.b22, spec-srcreuse.b23, spec-srcreuse.b24, spec-srcreuse.b25]
+  - file: docs_caracal/src/srcreuse.rst
+    heading: "Pre-readying"
+    anchor: srcreuse-preready
+    reqs: [spec-srcreuse.c1, spec-srcreuse.c2, spec-srcreuse.c3, spec-srcreuse.c4, spec-srcreuse.c5, spec-srcreuse.c6, spec-srcreuse.c7, spec-srcreuse.c8, spec-srcreuse.c9]
+  - file: docs_caracal/src/srcreuse.rst
+    heading: "``IQ_V_ALU``: in-order and speculative"
+    anchor: srcreuse-issue
+    reqs: [spec-srcreuse.d1, spec-srcreuse.d2, spec-srcreuse.d3, spec-srcreuse.d4]
+  - file: docs_caracal/src/srcreuse.rst
+    heading: "Speculation and kill"
+    anchor: srcreuse-kill
+    reqs: [spec-srcreuse.e1, spec-srcreuse.e2, spec-srcreuse.e3, spec-srcreuse.e4, spec-srcreuse.e5, spec-srcreuse.e6, spec-srcreuse.e7, spec-srcreuse.e8, spec-srcreuse.e9]
+  - file: docs_caracal/src/srcreuse.rst
+    heading: "The VPU cached register file and forwarding"
+    anchor: srcreuse-vpu
+    reqs: [spec-srcreuse.f1, spec-srcreuse.f2, spec-srcreuse.f3, spec-srcreuse.f4, spec-srcreuse.f5, spec-srcreuse.f6, spec-srcreuse.f7, spec-srcreuse.f8, spec-srcreuse.f9, spec-srcreuse.f10, spec-srcreuse.f11, spec-srcreuse.f12, spec-srcreuse.f13, spec-srcreuse.f14]
+  - file: docs_caracal/src/srcreuse.rst
+    heading: "VPU register hazards"
+    anchor: srcreuse-hazards
+    reqs: [spec-srcreuse.g1, spec-srcreuse.g2, spec-srcreuse.g3, spec-srcreuse.g4, spec-srcreuse.g6, spec-srcreuse.g7, spec-srcreuse.g8, spec-srcreuse.g9, spec-srcreuse.g10, spec-srcreuse.g11, spec-srcreuse.g12, spec-srcreuse.g13, spec-srcreuse.g14, spec-srcreuse.g15]
+
+retired:
+  - id: spec-srcreuse.b20
+    statement: >
+      The host must clear every cop bit after the map restore on a branch mispredict that finds a live HXI tag.
+    retired_because: >
+      Sharpened in srcreuse.rst: a tag may complete and free before its branch resolves, so the clear is keyed on whether an HXI uop was issued under the branch. Reissued as spec-srcreuse.b22.
+  - id: spec-srcreuse.g5
+    statement: >
+      The VPU must not accept an instruction whose destination registers are pending.
+    retired_because: >
+      A writer accepted in the cycle an earlier writer's result emerges to the same row is not a write-after-write hazard when forwarding is enabled, because the new result lands at least one cycle later. Reissued as spec-srcreuse.g12.

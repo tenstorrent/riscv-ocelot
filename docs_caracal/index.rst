@@ -58,6 +58,7 @@ vector path diverges from stock |boom| v4.
    src/issue
    src/execution
    src/cii
+   src/srcreuse
    src/loadstore
    src/case_study
 

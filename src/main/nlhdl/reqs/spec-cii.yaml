@@ -622,48 +622,7 @@ reqs:
       anchor: cii-issue
       heading: "Issue: from ``IQ_V_ALU`` to the CII"
       quote: >
-        Vector arithmetic dispatches to ``IQ_V_ALU`` (:doc:`issue`), which is **age-ordered
-        collapsing with a per-entry past-PNR gate**
-
-  - id: spec-cii.d2
-    kind: structure
-    statement: >
-      IQ_V_ALU must be age-ordered collapsing with a per-entry past-PNR gate.
-    source:
-      file: docs_caracal/src/cii.rst
-      anchor: cii-issue
-      heading: "Issue: from ``IQ_V_ALU`` to the CII"
-      quote: >
-        Vector arithmetic dispatches to ``IQ_V_ALU`` (:doc:`issue`), which is **age-ordered
-        collapsing with a per-entry past-PNR gate**
-    notes: >
-      The queue's own structure is also specified by issue.rst and will be mined under
-      spec-issue; this entry records the obligation the CII contract depends on.
-
-  - id: spec-cii.d3
-    kind: function
-    statement: >
-      An IQ_V_ALU entry must become eligible only once it is past the PNR.
-    source:
-      file: docs_caracal/src/cii.rst
-      anchor: cii-issue
-      heading: "Issue: from ``IQ_V_ALU`` to the CII"
-      quote: >
-        every entry becomes eligible only once it is **past the PNR**, so each
-        op handed to the CII is individually non-speculative, RoCC-style.
-
-  - id: spec-cii.d4
-    kind: function
-    statement: >
-      Each op handed to the CII must be individually non-speculative.
-    source:
-      file: docs_caracal/src/cii.rst
-      anchor: cii-issue
-      heading: "Issue: from ``IQ_V_ALU`` to the CII"
-      quote: >
-        every entry becomes eligible only once it is **past the PNR**, so each
-        op handed to the CII is individually non-speculative, RoCC-style.
-
+        Vector arithmetic dispatches to ``IQ_V_ALU`` (:doc:`issue`), which is **in-order and speculative**
   - id: spec-cii.d5
     kind: structure
     statement: >
@@ -674,10 +633,7 @@ reqs:
       anchor: cii-issue
       heading: "Issue: from ``IQ_V_ALU`` to the CII"
       quote: >
-        |caracal| therefore does **not**
-        implement the speculative *rename* model from ``interface_details.adoc`` (its shadow table and
-        ``cv0–cv31`` copy registers)
-
+        |caracal| does **not** implement the speculative *rename* model from ``interface_details.adoc`` (its shadow table and ``cv0–cv31`` copy registers)
   - id: spec-cii.d6
     kind: function
     statement: >
@@ -773,9 +729,7 @@ reqs:
       anchor: vector-execution
       heading: "CII Vector Co-processor"
       quote: >
-        an entry is granted only once it is **past the PNR** (older than
-        ``rob_pnr_idx``) **and** its operands are ready.
-
+        an entry is granted when all of its operands are ready
   - id: spec-cii.d13
     kind: function
     statement: >
@@ -944,66 +898,7 @@ reqs:
         ``MINI_EXCEPTION_CSR_REPLAY``, ERET
         and ordinary exceptions have the same shape.
 
-  - id: spec-cii.e3
-    kind: function
-    statement: >
-      No in-flight CII tag must ever be younger than an unresolved branch.
-    source:
-      file: docs_caracal/src/cii.rst
-      anchor: cii-flush
-      heading: "Flush recovery: past-PNR is not a commit guarantee"
-      quote: >
-        ``is_br``/``is_jalr`` set
-        ``starts_unsafe`` (``micro-op.scala:164``), so the PNR can never sweep past an unresolved branch, so
-        no in-flight tag is ever younger than one.
 
-  - id: spec-cii.e4
-    kind: structure
-    statement: >
-      The VPU must need no branch-kill path.
-    source:
-      file: docs_caracal/src/execution.rst
-      anchor: vector-execution
-      heading: "CII Vector Co-processor"
-      quote: >
-        The VPU therefore needs no **branch**-kill path: the PNR cannot sweep past an unresolved branch, so
-        nothing it accepts is ever younger than one.
-
-  - id: spec-cii.e5
-    kind: function
-    statement: >
-      Kill must be triggered on rob.io.flush.valid only.
-    source:
-      file: docs_caracal/src/cii.rst
-      anchor: cii-kill-contract
-      heading: "The kill contract"
-      quote: >
-        **Trigger — ``rob.io.flush.valid`` only.** Never ``brupdate.b2.mispredict`` (unreachable by
-        construction, above; assert it).
-
-  - id: spec-cii.e6
-    kind: function
-    statement: >
-      Kill must never be triggered on brupdate.b2.mispredict.
-    source:
-      file: docs_caracal/src/cii.rst
-      anchor: cii-kill-contract
-      heading: "The kill contract"
-      quote: >
-        **Trigger — ``rob.io.flush.valid`` only.** Never ``brupdate.b2.mispredict`` (unreachable by
-        construction, above; assert it).
-
-  - id: spec-cii.e7
-    kind: function
-    statement: >
-      The design must assert that brupdate.b2.mispredict never triggers kill.
-    source:
-      file: docs_caracal/src/cii.rst
-      anchor: cii-kill-contract
-      heading: "The kill contract"
-      quote: >
-        **Trigger — ``rob.io.flush.valid`` only.** Never ``brupdate.b2.mispredict`` (unreachable by
-        construction, above; assert it).
 
   - id: spec-cii.e8
     kind: function
@@ -1257,21 +1152,40 @@ reqs:
       Distinct from spec-cii.e22, which requires the bit and its routing state to survive a
       flush; this fixes the only point at which the bit may be cleared.
 
+  - id: spec-cii.e28
+    kind: function
+    statement: >
+      The broadcast kill of all live tags must be triggered only by rob.io.flush.valid.
+    source:
+      file: docs_caracal/src/cii.rst
+      anchor: cii-kill-contract
+      heading: "The kill contract"
+      quote: >
+        The broadcast kill is triggered only by ``rob.io.flush.valid``.
+
+  - id: spec-cii.e29
+    kind: function
+    statement: >
+      A branch mispredict must not raise the broadcast kill.
+    source:
+      file: docs_caracal/src/cii.rst
+      anchor: cii-kill-contract
+      heading: "The kill contract"
+      quote: >
+        A branch mispredict never raises the broadcast; it kills per tag by branch mask
+
   - id: spec-cii.e25
     kind: structure
     statement: >
-      The VPU must have a drain-on-flush path.
+      The host must have a drain-on-flush path for ROB-head flushes.
     source:
       file: docs_caracal/src/execution.rst
       anchor: vector-execution
       heading: "CII Vector Co-processor"
       quote: >
-        It *does* need a **drain-on-flush** path, because
-        past-PNR is not a commit guarantee — a ROB-head flush (exception,
-        ``MINI_EXCEPTION_MEM_ORDERING``, CSR replay, ERET) can squash work the CII has already accepted.
+        The host therefore needs a **branch-kill** path and a **drain-on-flush** path
 
   # --- f: operand delivery ----------------------------------------------------
-
   - id: spec-cii.f1
     kind: structure
     statement: >
@@ -1785,11 +1699,9 @@ reqs:
       anchor: cii-prn-arn
       heading: "Physical vs. architectural registers: the coprocessor sees neither"
       quote: >
-        This keeps the coprocessor free of rename, wakeup, and replay logic (consistent with the past-PNR,
-        non-speculative issue model)
+        This keeps the coprocessor free of rename, wakeup, and replay logic (the host owns all rollback; the VPU has no kill input)
 
   # Source-Data lane ordering and duplicate reads, resolved 2026-08-01.
-
   - id: spec-cii.f44
     kind: interface
     statement: >
@@ -2255,29 +2167,7 @@ reqs:
         ``tag`` is correlated with the VPU's internal instruction id so results can be matched
         back.
 
-  - id: spec-cii.h12
-    kind: function
-    statement: >
-      The src_reuse_hint must be ignored.
-    source:
-      file: docs_caracal/src/cii.rst
-      anchor: cii-vpu-side
-      heading: "The VPU (coprocessor) side"
-      quote: >
-        The ``src_reuse_hint`` is **ignored** — the VPU always re-pulls its source operands
-        (eliding redundant pulls is a later optimization).
 
-  - id: spec-cii.h13
-    kind: function
-    statement: >
-      The VPU must always re-pull its source operands.
-    source:
-      file: docs_caracal/src/cii.rst
-      anchor: cii-vpu-side
-      heading: "The VPU (coprocessor) side"
-      quote: >
-        The ``src_reuse_hint`` is **ignored** — the VPU always re-pulls its source operands
-        (eliding redundant pulls is a later optimization).
 
   - id: spec-cii.h14
     kind: function
@@ -2502,18 +2392,6 @@ reqs:
     notes: >
       The LSU-reads-pvtmp half of the same sentence is spec-lsu's obligation.
 
-  - id: spec-cii.i5
-    kind: function
-    statement: >
-      The coprocessor half of a segmented store must not be granted until the LSU half has
-      translated its address set.
-    source:
-      file: docs_caracal/src/cii.rst
-      anchor: cii-segmented
-      heading: "Segmented load/store"
-      quote: >
-        and the coprocessor half cannot be granted until the LSU half has already translated its
-        address set — a six-step serial chain documented in :ref:`shared-store-chain`.
 
   - id: spec-cii.i6
     kind: interface
@@ -2526,17 +2404,6 @@ reqs:
       quote: >
         the store's DGEN wakeup must be muxed onto ``pvtmp`` rather than ``pvs3``
 
-  - id: spec-cii.i7
-    kind: structure
-    statement: >
-      IQ_V_ALU must not be a head-only FIFO.
-    source:
-      file: docs_caracal/src/cii.rst
-      anchor: cii-segmented
-      heading: "Segmented load/store"
-      quote: >
-        ``IQ_V_ALU`` must not be a head-only FIFO, or that chain would stall every younger vector arithmetic
-        op behind it.
 
   - id: spec-cii.i8
     kind: structure
@@ -2603,29 +2470,6 @@ reqs:
 
   # How the coprocessor half learns the LSU half has translated, resolved 2026-08-01.
 
-  - id: spec-cii.i13
-    kind: function
-    statement: >
-      The coprocessor half of a segmented store must become eligible through the same
-      per-entry past-PNR gate as every other CII op.
-    source:
-      file: docs_caracal/src/cii.rst
-      anchor: cii-segmented
-      heading: "Segmented load/store"
-      quote: >
-        The LSU
-        half's AGEN clears ``unsafe`` on the shared ROB entry, the PNR advances past it, and the
-        half sitting in ``IQ_V_ALU`` becomes eligible under the same per-entry past-PNR gate
-        every other CII op passes — steps 2 to 4 of that chain.
-    notes: >
-      Resolved 2026-08-01: no new mechanism. The gate itself is spec-cii.d2/d3 and the
-      six-step chain is issue.rst §shared-store-chain. The spec states there is no
-      translation-complete signal and that the handoff is not a pvtmp group-done — for a store
-      the CII writes pvtmp and the LSU reads it, so that group-done (spec-cii.i12) is produced
-      by the very half that would be waiting on it. Neither absence is written as a
-      requirement.
-
-  # --- j: ordering with memory operations -------------------------------------
 
   - id: spec-cii.j1
     kind: structure
@@ -2781,18 +2625,7 @@ reqs:
       quote: >
         The packet is prefixed with the 4-bit ``tag``.
 
-  - id: spec-cii.k11
-    kind: function
-    statement: >
-      The host must drive the per-source src_reuse hint to 0.
-    source:
-      file: docs_caracal/src/execution.rst
-      anchor: cii-issue-packet
-      heading: "Instruction issue packet"
-      quote: >
-        A per-source ``src_reuse`` hint field exists in the
-        type but is **ignored in M2** (the host drives 0 and the coprocessor re-pulls every operand);
-        honoring it to elide redundant pulls is a future optimization.
+
 
 coverage:
 
@@ -2821,7 +2654,7 @@ coverage:
   - file: docs_caracal/src/cii.rst
     heading: "Issue: from ``IQ_V_ALU`` to the CII"
     anchor: cii-issue
-    reqs: [spec-cii.d1, spec-cii.d2, spec-cii.d3, spec-cii.d4, spec-cii.d5, spec-cii.d6,
+    reqs: [spec-cii.d1, spec-cii.d5, spec-cii.d6,
            spec-cii.d7, spec-cii.d8, spec-cii.d9, spec-cii.d10,
            spec-cii.d16, spec-cii.d17, spec-cii.d18, spec-cii.d19, spec-cii.d20,
            spec-cii.d21, spec-cii.d22, spec-cii.d23]
@@ -2829,12 +2662,12 @@ coverage:
   - file: docs_caracal/src/cii.rst
     heading: "Flush recovery: past-PNR is not a commit guarantee"
     anchor: cii-flush
-    reqs: [spec-cii.e1, spec-cii.e2, spec-cii.e3]
+    reqs: [spec-cii.e1, spec-cii.e2]
 
   - file: docs_caracal/src/cii.rst
     heading: "The kill contract"
     anchor: cii-kill-contract
-    reqs: [spec-cii.e5, spec-cii.e6, spec-cii.e7, spec-cii.e8, spec-cii.e9, spec-cii.e10,
+    reqs: [spec-cii.e28, spec-cii.e29, spec-cii.e8, spec-cii.e9, spec-cii.e10,
            spec-cii.e11, spec-cii.e12, spec-cii.e13, spec-cii.e14, spec-cii.e15,
            spec-cii.e16, spec-cii.e17, spec-cii.e18, spec-cii.e19, spec-cii.e20,
            spec-cii.e21, spec-cii.e22, spec-cii.e23, spec-cii.e24,
@@ -2861,16 +2694,14 @@ coverage:
     heading: "The VPU (coprocessor) side"
     anchor: cii-vpu-side
     reqs: [spec-cii.h1, spec-cii.h2, spec-cii.h4, spec-cii.h5, spec-cii.h6,
-           spec-cii.h7, spec-cii.h8, spec-cii.h9, spec-cii.h10, spec-cii.h11, spec-cii.h12,
-           spec-cii.h13, spec-cii.h14, spec-cii.h15, spec-cii.h16, spec-cii.h17,
+           spec-cii.h7, spec-cii.h8, spec-cii.h9, spec-cii.h10, spec-cii.h11, spec-cii.h14, spec-cii.h15, spec-cii.h16, spec-cii.h17,
            spec-cii.h18, spec-cii.h19, spec-cii.h20, spec-cii.h21, spec-cii.h22,
            spec-cii.h23, spec-cii.h24]
 
   - file: docs_caracal/src/cii.rst
     heading: "Segmented load/store"
     anchor: cii-segmented
-    reqs: [spec-cii.i1, spec-cii.i2, spec-cii.i3, spec-cii.i4, spec-cii.i5, spec-cii.i6,
-           spec-cii.i7, spec-cii.i13]
+    reqs: [spec-cii.i1, spec-cii.i2, spec-cii.i3, spec-cii.i4, spec-cii.i6]
 
   - file: docs_caracal/src/cii.rst
     heading: "Ordering with memory operations"
@@ -2881,7 +2712,7 @@ coverage:
   - file: docs_caracal/src/execution.rst
     heading: "CII Vector Co-processor"
     anchor: vector-execution
-    reqs: [spec-cii.d11, spec-cii.d12, spec-cii.d13, spec-cii.e4, spec-cii.e25,
+    reqs: [spec-cii.d11, spec-cii.d12, spec-cii.d13, spec-cii.e25,
            spec-cii.h25, spec-cii.h26]
 
   - file: docs_caracal/src/execution.rst
@@ -2922,7 +2753,7 @@ coverage:
     heading: "Instruction issue packet"
     anchor: cii-issue-packet
     reqs: [spec-cii.k1, spec-cii.k2, spec-cii.k3, spec-cii.k4, spec-cii.k5, spec-cii.k6,
-           spec-cii.k7, spec-cii.k8, spec-cii.k9, spec-cii.k10, spec-cii.k11]
+           spec-cii.k7, spec-cii.k8, spec-cii.k9, spec-cii.k10]
 
   # midcore.rst: cii owns exactly one section there.
   - file: docs_caracal/src/midcore.rst
@@ -2931,6 +2762,92 @@ coverage:
     reqs: [spec-cii.i8, spec-cii.i9, spec-cii.i10, spec-cii.i11, spec-cii.i12]
 
 retired:
+  - id: spec-cii.e5
+    statement: >
+      Kill must be triggered on rob.io.flush.valid only.
+    retired_because: >
+      Superseded by srcreuse.rst: a branch mispredict kills tags by branch mask. Reissued as spec-cii.e28 and spec-cii.e29, which scope the trigger to the broadcast kill.
+
+  - id: spec-cii.e6
+    statement: >
+      Kill must never be triggered on brupdate.b2.mispredict.
+    retired_because: >
+      Superseded by srcreuse.rst: a branch mispredict kills tags by branch mask. Reissued as spec-cii.e28 and spec-cii.e29, which scope the trigger to the broadcast kill.
+
+  - id: spec-cii.e7
+    statement: >
+      The design must assert that brupdate.b2.mispredict never triggers kill.
+    retired_because: >
+      Superseded by srcreuse.rst: a branch mispredict kills tags by branch mask. Reissued as spec-cii.e28 and spec-cii.e29, which scope the trigger to the broadcast kill.
+
+  - id: spec-cii.d2
+    statement: >
+      IQ_V_ALU must be age-ordered collapsing with a per-entry past-PNR gate.
+    retired_because: >
+      Superseded by srcreuse.rst: IQ_V_ALU is in-order and speculative, the hint is honoured, and branch mispredicts reach the HXI. See spec-srcreuse.
+
+  - id: spec-cii.d3
+    statement: >
+      An IQ_V_ALU entry must become eligible only once it is past the PNR.
+    retired_because: >
+      Superseded by srcreuse.rst: IQ_V_ALU is in-order and speculative, the hint is honoured, and branch mispredicts reach the HXI. See spec-srcreuse.
+
+  - id: spec-cii.d4
+    statement: >
+      Each op handed to the CII must be individually non-speculative.
+    retired_because: >
+      Superseded by srcreuse.rst: IQ_V_ALU is in-order and speculative, the hint is honoured, and branch mispredicts reach the HXI. See spec-srcreuse.
+
+  - id: spec-cii.e3
+    statement: >
+      No in-flight CII tag must ever be younger than an unresolved branch.
+    retired_because: >
+      Superseded by srcreuse.rst: IQ_V_ALU is in-order and speculative, the hint is honoured, and branch mispredicts reach the HXI. See spec-srcreuse.
+
+  - id: spec-cii.e4
+    statement: >
+      The VPU must need no branch-kill path.
+    retired_because: >
+      Superseded by srcreuse.rst: IQ_V_ALU is in-order and speculative, the hint is honoured, and branch mispredicts reach the HXI. See spec-srcreuse.
+
+  - id: spec-cii.h12
+    statement: >
+      The src_reuse_hint must be ignored.
+    retired_because: >
+      Superseded by srcreuse.rst: IQ_V_ALU is in-order and speculative, the hint is honoured, and branch mispredicts reach the HXI. See spec-srcreuse.
+
+  - id: spec-cii.h13
+    statement: >
+      The VPU must always re-pull its source operands.
+    retired_because: >
+      Superseded by srcreuse.rst: IQ_V_ALU is in-order and speculative, the hint is honoured, and branch mispredicts reach the HXI. See spec-srcreuse.
+
+  - id: spec-cii.i5
+    statement: >
+      The coprocessor half of a segmented store must not be granted until the LSU half has
+      translated its address set.
+    retired_because: >
+      Superseded by srcreuse.rst: IQ_V_ALU is in-order and speculative, the hint is honoured, and branch mispredicts reach the HXI. See spec-srcreuse.
+
+  - id: spec-cii.i7
+    statement: >
+      IQ_V_ALU must not be a head-only FIFO.
+    retired_because: >
+      Superseded by srcreuse.rst: IQ_V_ALU is in-order and speculative, the hint is honoured, and branch mispredicts reach the HXI. See spec-srcreuse.
+
+  - id: spec-cii.i13
+    statement: >
+      The coprocessor half of a segmented store must become eligible through the same
+      per-entry past-PNR gate as every other CII op.
+    retired_because: >
+      Superseded by srcreuse.rst: IQ_V_ALU is in-order and speculative, the hint is honoured, and branch mispredicts reach the HXI. See spec-srcreuse.
+
+  - id: spec-cii.k11
+    statement: >
+      The host must drive the per-source src_reuse hint to 0.
+    retired_because: >
+      Superseded by srcreuse.rst: IQ_V_ALU is in-order and speculative, the hint is honoured, and branch mispredicts reach the HXI. See spec-srcreuse.
+
 
   - id: spec-cii.a17
     statement: >

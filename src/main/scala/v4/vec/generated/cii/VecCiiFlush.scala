@@ -63,20 +63,19 @@ class VecCiiFlush(
   //@req-spec-cii.d5
   //@req-spec-cii.e1
   //@req-spec-cii.e2
-  //@req-spec-cii.e5
-  //@req-spec-cii.e6
+  //@req-spec-cii.e28
   //@req-spec-cii.e26
   //@req-spec-cii.e27
   io.kill_all := io.rob_flush || io.rob_flush_kill
 
   val allocMask = Mux(io.alloc.valid, UIntToOH(io.alloc.bits, nTags), 0.U(nTags.W))
 
-  //@req-spec-cii.e4
-  //@req-spec-cii.e3
-  assert(!io.alloc.valid || io.alloc_br_mask === 0.U,
-    "VecCiiFlush: alloc_br_mask must be 0 on every allocation -- IQ_V_ALU's past-PNR gate forbids an unresolved older branch")
+  if (!srcReuse) {
+    assert(!io.alloc.valid || io.alloc_br_mask === 0.U,
+      "VecCiiFlush: alloc_br_mask must be 0 on every allocation -- IQ_V_ALU's past-PNR gate forbids an unresolved older branch")
+  }
 
-  //@req-spec-cii.e7
+  //@req-spec-cii.e29
   assert(!(io.kill_all && io.brupdate_mispredict && !io.rob_flush && !io.rob_flush_kill),
     "VecCiiFlush: kill_all must never coincide with brupdate_mispredict unless a flush term is also set")
 
@@ -90,8 +89,10 @@ class VecCiiFlush(
   assert(!io.alloc.valid || !io.tag_valid(io.alloc.bits),
     "VecCiiFlush: alloc.valid on a tag whose tag_valid bit is already set (reallocation during drain)")
 
-  assert((io.tag_killed & ~io.tag_valid & ~allocMask) === 0.U,
-    "VecCiiFlush: tag_killed set while tag_valid is clear outside the allocation cycle -- validity cleared without clearing kill")
+  if (!srcReuse) {
+    assert((io.tag_killed & ~io.tag_valid & ~allocMask) === 0.U,
+      "VecCiiFlush: tag_killed set while tag_valid is clear outside the allocation cycle -- validity cleared without clearing kill")
+  }
 
   if (drainWatchdog > 0) {
     val draining  = (io.tag_killed & io.tag_valid).orR

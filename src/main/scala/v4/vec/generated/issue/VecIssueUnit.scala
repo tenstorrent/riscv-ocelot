@@ -233,11 +233,6 @@ class VecIssueUnit(
     issue_slots(i).brupdate       := io.brupdate
     issue_slots(i).kill           := io.flush_pipeline
 
-    //@req-spec-issue.d6
-    //@req-spec-issue.d7
-    //@req-spec-cii.i5
-    //@req-spec-cii.i13
-    //@req-spec-issue.d15
     issue_slots(i).live_busytable := io.live_busytable
     if (!isAluQueue) { issue_slots(i).st_dgen_base_vld.get := io.st_dgen_base_vld.get }
     if (!isAluQueue) { issue_slots(i).st_dgen_ready.get := io.st_dgen_ready.get }
@@ -251,9 +246,6 @@ class VecIssueUnit(
     io.iss_uops(w).valid := false.B
   }
 
-  //@req-spec-issue.e14
-  //@req-spec-cii.i7
-  // ---- 8b. IQ_V_ALU is NOT a head-only FIFO ----
 
   assert(PopCount(issue_slots.map(s => s.grant)) <= issueWidth.U,
     "[vec-issue] window giving out too many grants.")
@@ -343,14 +335,23 @@ class VecIssueUnit(
     assert(!io.dis_uops(w).ready || (shamts_oh(w + numIssueSlots) >> w) =/= 0.U)
   }
 
-  //@req-spec-issue.e13
-  //@req-spec-cii.d3
-  //@req-spec-cii.d4
   // =========================================================================
-  // ---- 5. `eligible`, not `request` -- the per-entry past-PNR gate ----
+  // ---- 5. `eligible`, not `request` ----
   // =========================================================================
 
-  val eligibles = issue_slots.map(s => s.eligible)
+  //@req-spec-srcreuse.d3
+  val slot_eligibles = issue_slots.map(s => s.eligible)
+
+  //@req-spec-srcreuse.d1
+  //@req-spec-srcreuse.d2
+  //@req-spec-srcreuse.d4
+  val inOrder = isAluQueue && srcReuse
+  val older_pending = (0 until numIssueSlots) map { i =>
+    if (inOrder && i > 0) {
+      (0 until i).map(j => issue_slots(j).valid && !issue_slots(j).iss_uop.iw_issued).reduce(_ || _)
+    } else false.B
+  }
+  val eligibles = (slot_eligibles zip older_pending) map { case (e, o) => e && !o }
   val requests  = issue_slots.map(s => s.request)
 
   //@req-spec-cii.d13
@@ -362,8 +363,6 @@ class VecIssueUnit(
   }
 
   //@req-spec-issue.e11
-  //@req-spec-issue.e12
-  //@req-spec-cii.d2
   // =========================================================================
   // ---- 4. Select: the oldest READY entry, out of order among ready ops ----
   // =========================================================================

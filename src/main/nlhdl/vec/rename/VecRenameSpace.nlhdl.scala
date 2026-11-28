@@ -115,6 +115,17 @@ from Tenstorrent Inc.
   that ONE derivation is legitimate, because the committed-pointer free rule is the
   only consumer of the committed table's displaced mapping.
 
+  `reuse` — Boolean, a derived constant and not a constructor parameter: `srcReuse
+  && exportMemberRdy`, with `srcReuse` the Scala `Boolean` of
+  `HasBoomCoreParameters` (false by default). It is passed to VecMapTable under the
+  name `reuse` and gates every srcReuse item in this file; with it false none is
+  elaborated and the module is bit-identical to the one without them.
+
+  `preReady` — Boolean, a derived constant: `reuse && srcReusePreReady`, with
+  `srcReusePreReady` the Scala `Boolean` of `HasBoomCoreParameters` (false by
+  default). It gates the pre-ready item below; with it false none is elaborated and
+  the module is bit-identical to the one without it.
+
   Requires: `maxGroupSize <= numArchRegs`; both discipline strings legal;
   `hasRenameWrite` implies `maxGroupSize == 1` (a rename-cycle write of a whole
   group is not defined and no register file offers it); `exportMemberRdy` implies
@@ -148,6 +159,9 @@ from Tenstorrent Inc.
   `brupdate` — Input(new BrUpdateInfo), `rollback` — Input(Bool()) (the ROB's
   exception/flush pulse), `com_valids` — Input(Vec(retireWidth, Bool())) and
   `com_uops` — Input(Vec(retireWidth, new MicroOp)) from the ROB commit ports.
+  `cop_clear` — Input(Bool()), only when `reuse`: from VecPipeline, which takes it
+  from the CII host. Forwarded unmodified to `maptable`; this module reads it
+  nowhere else.
   `wakeups` — Input(Vec(numWbPorts, Valid(...))): `VecGroupDone` from VecBundles
   under "group_done", `UInt(pregSz.W)` under "ready_bit". Forwarded unmodified to
   the busy table; this module reads no field of them.
@@ -366,6 +380,86 @@ from Tenstorrent Inc.
        `alloc.pvl` write target, the ALU/LSU VL-RF write addresses, the wakeup
        BROADCAST tag, and the commit install. For a non-producer the two fields
        are equal, so nothing else changes.
+
+  //@req-spec-srcreuse.b21
+  //@req-spec-srcreuse.b17
+  //@req-spec-srcreuse.b23
+  Source reuse (only when `reuse`). Per lane `w`:
+    `is_hxi(w)   = ren2_uops(w).is_vec && ren2_uops(w).iq_type(IQ_V_ALU)`
+    `hintable(w) = is_hxi(w) && !ren2_uops(w).is_shared`
+  A vector load or store, a scalar uop and a shared HXI uop are not `hintable`.
+  `map_reqs(w)` also takes `hintable`, `claim := dis_fire(w) && hintable(w)`,
+  `clr_all := dis_fire(w) && is_hxi(w) && ren2_uops(w).is_shared`, and
+  `uses_vs1`/`uses_vs2`/`uses_vs3` from `v_uses_vs1`/`v_uses_vs2`/`v_uses_vs3`.
+  //@req-spec-srcreuse.h1
+  //@req-spec-srcreuse.h2
+  //@req-spec-srcreuse.h3
+  //@req-spec-srcreuse.h4
+  //@req-spec-srcreuse.h5
+  //@req-spec-srcreuse.h6
+  //@req-spec-srcreuse.h7
+  //@req-spec-srcreuse.h8
+  //@req-spec-srcreuse.h9
+  //@req-spec-srcreuse.h10
+  //@req-spec-srcreuse.h11
+  `map_reqs(w).src1_emul` and `map_reqs(w).src2_emul` are the register counts of
+  the `vs1` and `vs2` source groups, derived per slot from `inst`, `v_emul` and
+  `vconfig` (`srcn` is the LMUL register count, 1 when fractional; `srcw =
+  min(2 * srcn, 8)`; `dstn = max(v_emul, srcn)`; `f6 = inst[31:26]`, `f3 =
+  inst[14:12]`, `vs1sel = inst[19:15]`). The first matching row wins:
+    one register, `src1_emul = 1`: a reduction (`f6[5:3] == 0` with OPMVV; `f6`
+      0x01, 0x03, 0x05 and 0x07 with OPFVV, which are the FP reductions and not
+      `vfadd`, `vfsub`, `vfmin` or `vfmax`; the widening reductions `f6` 0x30 and
+      0x31 with OPIVV, and `f6` 0x31 and 0x33 with OPFVV); a mask-logical
+      instruction (`f6[5:3] == 3` with OPMVV); `vcompress` (`f6` 0x17, OPMVV).
+    one register, `src2_emul = 1`: `f6` 0x10 with OPMVV or OPFVV (`vmv.x.s`,
+      `vfmv.f.s`, `vcpop`, `vfirst`); `f6` 0x14 with OPMVV and `vs1sel` in
+      {00001, 00010, 00011, 10000} (`vmsbf`, `vmsof`, `vmsif`, `viota`); a
+      mask-logical instruction.
+    whole-register move (`f6` 0x27, OPIVI): `src2_emul = v_emul`.
+    narrowing (`f6` 0x2c..0x2f with OPIVV, OPIVI or OPIVX; `f6` 0x12 with OPFVV and
+      `vs1sel[4]` set): `src2_emul = srcw`, `src1_emul = srcn`.
+    wide `vs2`: `f6` 0x34..0x37 with OPMVV or OPMVX (`vwaddu.w`, `vwadd.w`,
+      `vwsubu.w`, `vwsub.w`), and `f6` 0x34 and 0x36 with OPFVV or OPFVF (`vfwadd.w`,
+      `vfwsub.w`): `src2_emul = srcw`, `src1_emul = srcn`.
+    `vrgatherei16` (`f6` 0x0e, OPIVV): `src1_emul = srcw`, `src2_emul = srcn`.
+    any other widening instruction (`f6[5:4] == 3` with OPMVV, OPMVX, OPFVV or
+      OPFVF, or `f6` 0x12 with OPFVV and `vs1sel[4:3] == 01`): `src1_emul =
+      src2_emul = srcn`.
+    anything else: `dstn`.
+  A slot not named by a row takes the next row that names it, and finally `dstn`;
+  `src1_emul` and `src2_emul` are chosen independently. `emul` (the destination
+  group) still serves the old-destination slot unchanged.
+  `remap_reqs(w)` also takes `is_prod := hintable(w) && ren2_uops(w).dst_rtype ===
+  RT_VEC`. `ren2_uops_out(w).src_reuse_hint` is written from
+  `map_resps(w).src_reuse_hint` on every lane of this instance, which is zero for
+  every lane that is not `hintable`. `cop_clear` goes to `maptable`. This
+  instance reads nothing else about reuse, and `vl_rename` has none of it.
+
+  //@req-spec-srcreuse.c1
+  //@req-spec-srcreuse.c2
+  //@req-spec-srcreuse.c3
+  //@req-spec-srcreuse.c4
+  //@req-spec-srcreuse.c5
+  //@req-spec-srcreuse.c7
+  //@req-spec-srcreuse.c8
+  //@req-spec-srcreuse.c9
+  Pre-ready (only when `preReady`). Per lane `w` let `h(w)` be
+  `map_resps(w).src_reuse_hint`, the value already written to
+  `ren2_uops_out(w).src_reuse_hint`; it is zero for every lane that is not
+  `hintable`, so a non-HXI lane is never pre-readied. Bit 0 names VS1, bit 1 VS2 and
+  bit 2 the destination group read as VS3 and as the old destination. Bit 3 (VM) is
+  never read here.
+    - `pvs1_busy`, `pvs2_busy` and `pvs3_busy` of `uops_renamed(w)` are each ANDed
+      with the negation of `h(w)(0)`, `h(w)(1)` and `h(w)(2)` respectively, after
+      the busy-table result and the in-bundle bypass term have been ORed in, so the
+      override beats both. `pvm_busy` and `pvtmp_busy` are untouched.
+    - In `member_rdy(w)`, for EVERY member `m`: `vs1_rdy(m) := h(w)(0) || <normal>`,
+      `vs2_rdy(m) := h(w)(1) || <normal>`, `vs3_rdy(m) := h(w)(2) || <normal>` and
+      `vold_rdy(m) := h(w)(2) || <normal>`. `vtmp_rdy` and `vm_rdy` are untouched.
+  An unhinted source keeps the normal busy and bypass rule unchanged. The hint is
+  the same-stage combinational output of VecMapTable, so this adds one AND/OR level
+  after the hint, and nothing sequential.
 
   ---- 4. Free list wiring, and the shared instruction ----
 
@@ -731,6 +825,8 @@ from Tenstorrent Inc.
   arm that fired and the `br_tag`. Emit-only: no register and no counter that
   functional logic reads. The stall line is what makes a dispatch bubble
   attributable to vector-PRN exhaustion instead of guessed at from a cycle count.
+  When `reuse`, drive the trace-only `map_reqs(w).dbg_inst`, `dbg_vlmul_sign` and
+  `dbg_vlmul_mag` from the uop's `inst` and `vconfig.vlmul_sign`/`vlmul_mag`.
   <|end_logic|>
 
 <|end_module|>

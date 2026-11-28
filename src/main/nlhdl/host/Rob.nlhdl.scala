@@ -387,23 +387,17 @@ loadstore.rst `order-fail-replay`, `elem-progress`; frontend.rst
   assert reads the pre-clear register value and holds.
 
   //@req-spec-rob.e6
-  //@req-spec-issue.d16
-  //@req-spec-issue.d17
-  //@req-spec-issue.d5
   A SHARED entry carries ONE `rob_unsafe` bit and needs ONLY THE LSU HALF's
   group-safe to clear it; nothing waits on the coprocessor half, which performs
   no memory access and so carries no speculation hazard. The PNR advances past a
-  segmented store's entry as soon as that clear arrives (step 3 of the six-step
-  chain), which is what lets the coprocessor half become PNR-eligible at all.
-  Requiring a second group-safe from the coprocessor half WOULD DEADLOCK: that
-  half cannot issue until the PNR has passed the entry, which needs `rob_unsafe`
-  already cleared.
+  segmented store's entry as soon as that clear arrives. The coprocessor half
+  does not wait for the PNR, because `IQ_V_ALU` has no PNR gate, so a second
+  group-safe from it would be a dependency nothing needs.
   issue.rst says "first address translation" where midcore.rst says "the last
   element address has been LCAM-checked". The distinction issue.rst is drawing
   is WHICH HALF, not which element; for a vector op midcore.rst governs, since
   spec-rob.e4 forbids a per-sub-access clear.
 
-  //@req-spec-issue.d18
   //@req-spec-core.f7
   THE PNR LOGIC ITSELF IS NOT TOUCHED — neither the `enableFastPNR` branch nor
   the incremental one, nor `rob_unsafe_masked`, nor `rob_pnr_unsafe`, nor either

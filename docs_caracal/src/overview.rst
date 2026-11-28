@@ -132,12 +132,10 @@ Dispatch (Rename2)
 Issue
    Extended. The age-ordered issue-unit logic is reused; |caracal| instantiates
    additional vector issue queues (``IQ_V_LOAD``, ``IQ_V_STORE``, ``IQ_V_ALU``)
-   alongside the scalar ``IQ_MEM/IQ_UNQ/IQ_ALU/IQ_FP``. All three vector queues
-   are **age-ordered collapsing**; ``IQ_V_ALU`` adds a **per-entry past-PNR eligibility
-   gate** — like RoCC it issues only instructions that are individually non-speculative. That
-   removes **branch**-kill from the CII (the PNR cannot sweep past an unresolved branch) but not
-   flush recovery: past-PNR is *not* a commit guarantee, so the CII needs the drain-on-flush
-   contract in :ref:`cii-flush`. Only the queue set and operand-readiness tracking are widened to
+   alongside the scalar ``IQ_MEM/IQ_UNQ/IQ_ALU/IQ_FP``.
+   ``IQ_V_LOAD`` and ``IQ_V_STORE`` are **age-ordered collapsing**; ``IQ_V_ALU`` is **in-order and
+   speculative** (:ref:`srcreuse-issue`), so the CII needs a branch-kill path (:ref:`srcreuse-kill`) as well as the
+   drain-on-flush contract in :ref:`cii-flush`. Only the queue set and operand-readiness tracking are widened to
    cover vector physical registers.
 
 Register Read
@@ -202,8 +200,7 @@ Commit
    the per-uop ``vconfig`` snapshot rather than a separate rollback path.
 
    A ROB-head flush (exception, ``MINI_EXCEPTION_MEM_ORDERING``, CSR replay, ERET) **can**
-   squash work the CII has already accepted, because the PNR is not a commit guarantee — see
-   :ref:`cii-flush`. Branch mispredicts cannot, because ``is_br``/``is_jalr`` set
-   ``starts_unsafe`` and the PNR never sweeps past an unresolved branch.
+   squash work the CII has already accepted — see :ref:`cii-flush`. Branch mispredicts can too,
+   because ``IQ_V_ALU`` issues speculatively — see :ref:`srcreuse-kill`.
 
 .. =====================================================================

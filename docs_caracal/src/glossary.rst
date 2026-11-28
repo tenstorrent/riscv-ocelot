@@ -39,9 +39,8 @@ Glossary
       |caracal|'s **single** issue stage. The scalar queues
       (``IQ_MEM``/``IQ_UNQ``/``IQ_ALU``/``IQ_FP``) are unchanged from |boom|;
       |caracal| adds three vector queues (``IQ_V_LOAD``/``IQ_V_STORE``/``IQ_V_ALU``).
-      **All** of them are **age-ordered collapsing** (grant oldest-ready); ``IQ_V_ALU`` differs only
-      in adding a **per-entry** :term:`past-PNR` eligibility gate (RoCC-style), so every op it hands
-      to the CII is individually non-speculative. A **non-shared** :term:`OP.v` occupies **one**
+      ``IQ_V_LOAD``/``IQ_V_STORE`` are **age-ordered collapsing** (grant oldest-ready); ``IQ_V_ALU`` is
+      **in-order and speculative** (:ref:`srcreuse-issue`). A **non-shared** :term:`OP.v` occupies **one**
       slot, and each slot is granted **once**, when
       **all** of its operands are ready — scalar feeders (base/stride/``.vx``) on the integer
       network, ``pvl`` on the VL network, and vector registers (``pvs*``, mask ``pvm``) on the
@@ -56,9 +55,8 @@ Glossary
 
    past-PNR
       A ROB entry older than ``rob.io.rob_pnr_idx`` — i.e. every instruction older than it is
-      *safe* (cannot mis-speculate). ``IQ_V_ALU`` grants only past-PNR entries, which is what
-      removes **branch**-kill from the coprocessor: ``is_br``/``is_jalr`` set ``starts_unsafe``,
-      so the PNR never sweeps past an unresolved branch.
+      *safe* (cannot mis-speculate). ``is_br``/``is_jalr`` set ``starts_unsafe``,
+      so the PNR never sweeps past an unresolved branch. ``IQ_V_ALU`` does not gate on the PNR (:ref:`srcreuse-issue`).
 
       .. warning::
 

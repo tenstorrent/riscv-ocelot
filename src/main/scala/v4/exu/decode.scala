@@ -539,6 +539,8 @@ class DecodeUnit(implicit p: Parameters) extends BoomModule
     uop.is_vec.get          := false.B
     uop.is_shared.get       := false.B
     uop.is_vl_producer.get  := false.B
+    //@req-spec-srcreuse.b21
+    if (srcReuse) { uop.src_reuse_hint.get := 0.U }
   }
 
   uop.fu_code    := cs.fu_code.asBools

@@ -90,6 +90,9 @@ from Tenstorrent Inc.
   the `VectorParams` default, so `new WithVector` with no arguments is the
   documented configuration.
 
+  Also expose `srcReuse`, `srcReusePreReady` and `srcReuseFwd` as Boolean arguments,
+  default false, passed through to `VectorParams`.
+
   The existing `require`s in HasBoomCoreParameters check exactly one
   IQ_MEM/IQ_UNQ/IQ_ALU/IQ_FP entry each. They count by iqType, so appending
   three entries with new iqTypes cannot trip them. Do not relax them.
