@@ -1500,14 +1500,15 @@ modules:
   VecLsu:
     kind: module
     source: src/main/nlhdl/vec/lsu/VecLsu.nlhdl.scala
-    mode: new
+    mode: edit_generated
     output: src/main/scala/v4/vec/generated/lsu/VecLsu.scala
     group: vec_lsu
     reqs: [spec-core.c10, spec-agen.a1, spec-agen.a2, spec-agen.a3, spec-agen.a6, spec-agen.b1,
            spec-agen.b2, spec-agen.b3, spec-agen.b4, spec-rob.c6, spec-rob.c7, spec-rob.c9,
            spec-rob.d13, spec-rob.d17, spec-rob.e1, spec-rob.e2, spec-rob.e3, spec-rob.e5,
            spec-issue.d2, spec-issue.d4, spec-lsu.a13, spec-lsu.j5, spec-lsu.j7, spec-lsu.j8,
-           spec-lsu.j11, spec-lsu.k10, spec-lsu.l1, spec-lsu.l7, spec-lsu.l8, spec-lsu.l9]
+           spec-lsu.j11, spec-lsu.j12, spec-lsu.j13, spec-lsu.j14, spec-lsu.j15, spec-lsu.j16,
+           spec-lsu.k10, spec-lsu.l1, spec-lsu.l7, spec-lsu.l8, spec-lsu.l9]
     depends_on: [MicroOp, VecBundles, VectorParams, VecTrace]
     instantiates:
       - { module: VecQueueReservation, instance: resv }
@@ -1546,6 +1547,7 @@ modules:
       # --- drain side ------------------------------------------------------
       - { module: VecBeatExpander, instance: ld_beat, params: { isStore: false } }
       - { module: VecBeatExpander, instance: st_beat, params: { isStore: true } }
+      - { module: VecBeatExpander, instance: st_p1_beat, params: { isStore: true, nLanes: 1 } }
       - { module: VecDgen,         instance: dgen }
       - { module: VecLoadCoalescingBuffer, instance: lcb }
       # --- the no-execution path (v2 amendment) ----------------------------
@@ -1757,7 +1759,7 @@ modules:
   VecBeatExpander:
     kind: module
     source: src/main/nlhdl/vec/lsu/VecBeatExpander.nlhdl.scala
-    mode: new
+    mode: edit_generated
     output: src/main/scala/v4/vec/generated/lsu/VecBeatExpander.scala
     group: vec_lsu
     reqs: [spec-agen.b8, spec-agen.c1, spec-agen.c2, spec-agen.c3, spec-agen.c23, spec-lsu.c5,
@@ -1875,7 +1877,7 @@ modules:
   VecDcacheArbiter:
     kind: module
     source: src/main/nlhdl/vec/lsu/VecDcacheArbiter.nlhdl.scala
-    mode: new
+    mode: edit_generated
     output: src/main/scala/v4/vec/generated/lsu/VecDcacheArbiter.scala
     group: vec_lsu
     reqs: [spec-lsu.h1, spec-lsu.h3, spec-lsu.h4, spec-lsu.h5, spec-lsu.h6, spec-lsu.h7,

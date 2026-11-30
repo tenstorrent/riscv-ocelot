@@ -70,7 +70,9 @@ from Tenstorrent Inc.
   `nLanes: Int` — the number of D$ request lanes this drain may present per cycle.
   Bound to BOOM's `lsuWidth` (1 on Medium, 2 on Large/Mega), legal range 1..2, and
   required at elaboration to agree with `VectorParams.dcacheArbiterMode` ("single"
-  implies 1, "dual-dynamic" implies 2) rather than tolerating a mismatch.
+  implies 1; "dual-dynamic" permits 1 or 2) rather than tolerating a mismatch.
+  The 1 under "dual-dynamic" is VecLsu's pass-1 expander `st_p1_beat`, which
+  presents on one lane only and never uses the D$.
 
   `dmemBeatBytes: Int` — the byte width of one D$ request lane, derived from
   rocket's `coreDataBytes` (`xLen max fLen max vMemDataBits`, all over 8; 8 by
@@ -493,11 +495,12 @@ from Tenstorrent Inc.
   safe direction for any state the design cannot account for.
 
   ONE BIT PER DIRECTION, NOT ONE PER STQ ROW. `VecLsu` stages exactly one US
-  range per direction — `st_US_ADDR_Q.io.rd(0)` at `stUsDrainPtr`, which advances
-  only at `us_pop`, and `us_pop` for a store requires the write pass. Pass 1 of
-  range N therefore strictly precedes pass 2 of range N, which strictly precedes
-  the staging of range N+1, so two US ranges can never be in pass 1 together and
-  back-to-back stores are already serialized by the drain pointer. A per-row
+  range per direction in PASS 1 — for a store, `VecLsu` runs pass 1 on a dedicated
+  expander instance (`st_p1_beat`) driven from ONE pass-1 pointer that runs ahead
+  of the pass-2 pointer, and `us_pop` for a store requires the write pass. Pass 1
+  of range N therefore strictly precedes pass 1 of range N+1 (one pointer, one
+  cursor, one head), so two US ranges can never be in pass 1 together even though
+  pass 1 of N+1 now overlaps pass 2 of N. The expander itself is unchanged. A per-row
   array would spend `numStqEntries` bits re-encoding a mutual exclusion one
   pointer already guarantees. If the drain pointer is ever allowed to run ahead,
   this is the decision to revisit, and `lcamOwedSingleRange` is the assertion

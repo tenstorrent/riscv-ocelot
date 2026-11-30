@@ -1438,6 +1438,7 @@ reqs:
 
   # --- i: squash by pointer rollback ------------------------------------------
 
+
   - id: spec-lsu.i1
     kind: function
     statement: >
@@ -1710,7 +1711,65 @@ reqs:
         Identical to scalar stores other than draining address and data from the dedicated
         vector queues and the pre-commit translation of the whole active element range.
 
-  # --- k: memory subsystem and the bandwidth ceiling --------------------------
+  - id: spec-lsu.j12
+    kind: function
+    statement: >
+      Pass 1 of a unit-stride store range must not wait for the pass 2 of an older range.
+    source:
+      file: docs_caracal/src/loadstore.rst
+      anchor: vec-store-algo
+      heading: "Vector Stores Algorithm"
+      quote: >
+        Pass 1 of a range must not wait for the pass 2 of an older range: a pass-1 pointer runs ahead of the
+        pass-2 pointer over the retained entries of ``st_US_ADDR_Q``
+
+  - id: spec-lsu.j13
+    kind: function
+    statement: >
+      Unit-stride store pass 2 must remain strictly in program order, one range at a time, and must be the only pass that writes the D$ or pops an entry.
+    source:
+      file: docs_caracal/src/loadstore.rst
+      anchor: vec-store-algo
+      heading: "Vector Stores Algorithm"
+      quote: >
+        Pass 2 stays strictly in program order, one range at a time, and is the only pass that writes the D$ or pops an entry.
+
+  - id: spec-lsu.j14
+    kind: function
+    statement: >
+      A range's pass 2 must begin only once its own pass 1 is complete and the store has committed.
+    source:
+      file: docs_caracal/src/loadstore.rst
+      anchor: vec-store-algo
+      heading: "Vector Stores Algorithm"
+      quote: >
+        A range's
+        pass 2 may begin only once its own pass 1 is complete and the store has committed.
+
+  - id: spec-lsu.j15
+    kind: function
+    statement: >
+      The pass-1 pointer must never run past the reservation tail, and a squash must rewind it to the tail.
+    source:
+      file: docs_caracal/src/loadstore.rst
+      anchor: vec-store-algo
+      heading: "Vector Stores Algorithm"
+      quote: >
+        The pass-1
+        pointer never runs past the reservation tail, and a squash rewinds it to the tail.
+
+  - id: spec-lsu.j16
+    kind: function
+    statement: >
+      Pass 1 must be abandoned by any flush or kill of its store, and a committed store's pass 2 must never be abandoned by a flush.
+    source:
+      file: docs_caracal/src/loadstore.rst
+      anchor: vec-store-algo
+      heading: "Vector Stores Algorithm"
+      quote: >
+        Pass 1 is
+        pre-commit and is abandoned by any flush or kill of its store; a committed store's pass 2 is
+        never abandoned by a flush.
 
   - id: spec-lsu.k1
     kind: structure
@@ -2311,7 +2370,8 @@ coverage:
   - file: docs_caracal/src/loadstore.rst
     heading: "Vector Stores Algorithm"
     anchor: vec-store-algo
-    reqs: [spec-lsu.j6, spec-lsu.j7, spec-lsu.j8, spec-lsu.j9, spec-lsu.j10, spec-lsu.j11]
+    reqs: [spec-lsu.j6, spec-lsu.j7, spec-lsu.j8, spec-lsu.j9, spec-lsu.j10, spec-lsu.j11,
+           spec-lsu.j12, spec-lsu.j13, spec-lsu.j14, spec-lsu.j15, spec-lsu.j16]
 
   - file: docs_caracal/src/loadstore.rst
     heading: "Memory SubSystem"

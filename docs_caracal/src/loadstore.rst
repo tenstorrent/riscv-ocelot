@@ -645,6 +645,16 @@ Vector Stores Algorithm
    **not pinned** — it frees normally with the rest of the stale group at commit, since its value is
    already captured in the data queue.
 
+**Unit-stride pass decoupling.** The two passes of a unit-stride store are decoupled across ranges.
+Pass 1 of a range must not wait for the pass 2 of an older range: a pass-1 pointer runs ahead of the
+pass-2 pointer over the retained entries of ``st_US_ADDR_Q``, so the translate and order-check of
+store N+1 overlaps the commit wait and the D$ write of store N. Pass 2 stays strictly in program
+order, one range at a time, and is the only pass that writes the D$ or pops an entry. A range's
+pass 2 may begin only once its own pass 1 is complete and the store has committed. The pass-1
+pointer never runs past the reservation tail, and a squash rewinds it to the tail. Pass 1 is
+pre-commit and is abandoned by any flush or kill of its store; a committed store's pass 2 is
+never abandoned by a flush.
+
 Identical to scalar stores other than draining address and data from the dedicated vector queues and
 the pre-commit translation of the whole active element range.
 

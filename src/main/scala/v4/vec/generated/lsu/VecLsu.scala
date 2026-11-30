@@ -136,10 +136,10 @@ class VecLsu(
   // queue at eLen/vLen would truncate every enqueue and silently corrupt store data.
   val ssiDataWidth = (new VecDgenSsiPayload).getWidth
   val usDataWidth  = (new VecDgenUsPayload).getWidth
-  val nKillClients = 5
+  val nKillClients = 6
 
   // =========================================================================
-  // ---- 25 children ----
+  // ---- 26 children ----
   // =========================================================================
 
   val resv = Module(new VecQueueReservation)
@@ -164,6 +164,7 @@ class VecLsu(
 
   val ld_beat = Module(new VecBeatExpander(isStore = false, nLanes = lsuWidth, dmemBeatBytes = coreDataBytes))
   val st_beat = Module(new VecBeatExpander(isStore = true,  nLanes = lsuWidth, dmemBeatBytes = coreDataBytes))
+  val st_p1_beat = Module(new VecBeatExpander(isStore = true, nLanes = 1, dmemBeatBytes = coreDataBytes))
 
   val dgen  = Module(new VecDgen)
   val lcb   = Module(new VecLoadCoalescingBuffer)
@@ -1358,49 +1359,84 @@ class VecLsu(
   // ---- store, unit-stride: two passes over the same retained entry ----
   //@req-spec-lsu.j7
   //@req-spec-lsu.j8
-  val stUsDrainPtr = RegInit(0.U(st_US_ADDR_Q.ptrW.W))
-  val stUsCursor   = RegInit(0.U(ldUsElemIdxSz.W))
-  val stUsWritePass = RegInit(false.B)
+  //@req-spec-lsu.j12
+  //@req-spec-lsu.j13
+  //@req-spec-lsu.j14
+  //@req-spec-lsu.j15
+  //@req-spec-lsu.j16
+  val stUsP2Ptr    = RegInit(0.U(st_US_ADDR_Q.ptrW.W))
+  val stUsP1Ptr    = RegInit(0.U(st_US_ADDR_Q.ptrW.W))
+  val stUsAhead    = RegInit(0.U((st_US_ADDR_Q.ptrW + 1).W))
+  val stUsP1Cursor = RegInit(0.U(ldUsElemIdxSz.W))
+  val stUsP2Cursor = RegInit(0.U(ldUsElemIdxSz.W))
   st_US_ADDR_Q.io.rd(0).req.valid := true.B
-  st_US_ADDR_Q.io.rd(0).req.bits  := stUsDrainPtr
-  val stUsDrainPtrPrev = RegNext(stUsDrainPtr)
-  val stUsStagedValidRaw = st_US_ADDR_Q.io.rd(0).resp.filled && (stUsDrainPtrPrev === stUsDrainPtr)
-  val stUsStagedBits = st_US_ADDR_Q.io.rd(0).resp.data.asTypeOf(new VecRangeEntry)
-  val stUsCommitted = EntryValidFromAge(vec.stq_head, vec.stq_commit_head, stUsStagedBits.stq_idx)
-  // Pass 1 (translate) is unconditional on the retained entry; pass 2 (write)
-  // additionally requires that entry's STQ placeholder to have committed.
-  val stUsStagedValid = stUsStagedValidRaw && (!stUsWritePass || stUsCommitted)
+  st_US_ADDR_Q.io.rd(0).req.bits  := stUsP2Ptr
+  val stUsP2PtrPrev = RegNext(stUsP2Ptr)
+  val stUsP2Raw = st_US_ADDR_Q.io.rd(0).resp.filled && (stUsP2PtrPrev === stUsP2Ptr)
+  val stUsP2Bits = st_US_ADDR_Q.io.rd(0).resp.data.asTypeOf(new VecRangeEntry)
+  val stUsCommitted = EntryValidFromAge(vec.stq_head, vec.stq_commit_head, stUsP2Bits.stq_idx)
+  val stUsP2Valid = stUsP2Raw && (stUsAhead =/= 0.U) && stUsCommitted
 
-  st_beat.io.us_head.valid   := stUsStagedValid
-  st_beat.io.us_head.bits    := stUsStagedBits
-  st_beat.io.us_cursor       := stUsCursor
-  st_beat.io.is_write_pass.get := stUsWritePass
+  st_US_ADDR_Q.io.rd(1).req.valid := true.B
+  st_US_ADDR_Q.io.rd(1).req.bits  := stUsP1Ptr
+  val stUsP1PtrPrev = RegNext(stUsP1Ptr)
+  val stUsP1Valid = st_US_ADDR_Q.io.rd(1).resp.filled && (stUsP1PtrPrev === stUsP1Ptr) &&
+    (stUsP1Ptr =/= st_US_ADDR_Q.io.resv.tail)
+  val stUsP1Bits = st_US_ADDR_Q.io.rd(1).resp.data.asTypeOf(new VecRangeEntry)
+
+  st_beat.io.us_head.valid   := stUsP2Valid
+  st_beat.io.us_head.bits    := stUsP2Bits
+  st_beat.io.us_cursor       := stUsP2Cursor
   st_beat.io.stop            := false.B
   st_beat.io.kill            := squash.io.kill(3)
 
-  val stUsTotalElems = stUsStagedBits.len >> stUsStagedBits.eew
-  when (st_beat.io.us_cursor_wr.valid) {
-    stUsCursor := st_beat.io.us_cursor_wr.bits
-    // Spec defect (see report): VecRangeAgen's `len` for a segmented
-    // unit-stride access is not multiplied by nf, so this pass-1-complete
-    // detection (and VecBeatExpander's own completion) undercounts nf>1.
-    when (!stUsWritePass && stUsStagedValidRaw && (st_beat.io.us_cursor_wr.bits >= stUsTotalElems)) {
-      stUsWritePass := true.B
-      stUsCursor    := 0.U
-    }
+  st_p1_beat.io.us_head.valid   := stUsP1Valid
+  st_p1_beat.io.us_head.bits    := stUsP1Bits
+  st_p1_beat.io.us_cursor       := stUsP1Cursor
+  st_p1_beat.io.is_write_pass.get := false.B
+  st_p1_beat.io.ssi_head(0).valid := false.B
+  st_p1_beat.io.ssi_head(0).bits  := 0.U.asTypeOf(new VecElemAccess)
+  st_p1_beat.io.st_us_data.get.valid := false.B
+  st_p1_beat.io.st_us_data.get.bits  := 0.U
+  st_p1_beat.io.st_ssi_data.get(0).valid := false.B
+  st_p1_beat.io.st_ssi_data.get(0).bits  := 0.U
+  st_p1_beat.io.stop            := false.B
+  st_p1_beat.io.kill            := squash.io.kill(5)
+
+  val stUsP1TotalElems = stUsP1Bits.len >> stUsP1Bits.eew
+  // Spec defect (see report): VecRangeAgen's `len` for a segmented
+  // unit-stride access is not multiplied by nf, so this pass-1-complete
+  // detection (and VecBeatExpander's own completion) undercounts nf>1.
+  val stUsP1Done = stUsP1Valid && st_p1_beat.io.us_cursor_wr.valid &&
+    (st_p1_beat.io.us_cursor_wr.bits >= stUsP1TotalElems)
+  when (st_p1_beat.io.us_cursor_wr.valid) {
+    stUsP1Cursor := st_p1_beat.io.us_cursor_wr.bits
+    when (stUsP1Done) { stUsP1Cursor := 0.U }
   }
-  when (st_beat.io.us_pop) { stUsDrainPtr := stUsDrainPtr + 1.U; stUsCursor := 0.U; stUsWritePass := false.B }
+  when (st_beat.io.us_cursor_wr.valid) { stUsP2Cursor := st_beat.io.us_cursor_wr.bits }
+  when (st_beat.io.us_pop) { stUsP2Cursor := 0.U }
   //@req-spec-lsu.i3
-  // The store mirror of the load reset above, and `us_pop` is likewise a COMPLETION
-  // event: an abandoned range left `stUsWritePass` SET, so the next range ran in
-  // write-pass mode, skipping pass 1 -- which is where the DGEN data enqueue and the
-  // LCAM publication live. Measured: st_US_DATA_Q.filled stayed 0 for a whole run.
-  // GATED ON !stUsCommitted, and that gate is load-bearing: a committed store's
-  // write pass is POST-COMMIT and must never be abandoned by a flush.
-  when ((io.rob_flush || squash.io.kill(3)) && !stUsCommitted) {
-    stUsCursor    := 0.U
-    stUsWritePass := false.B
-  }
+  when (io.rob_flush || squash.io.kill(5)) { stUsP1Cursor := 0.U }
+
+  val stUsQIdx       = queueSeq.indexOf(st_US_ADDR_Q)
+  val stUsP2PtrNext  = Mux(st_beat.io.us_pop, st_US_ADDR_Q.wrapAdd(stUsP2Ptr, 1.U), stUsP2Ptr)
+  val stUsEffTail    = Mux(squash.io.q_squash(stUsQIdx).valid,
+    squash.io.q_squash(stUsQIdx).bits(st_US_ADDR_Q.ptrW - 1, 0), st_US_ADDR_Q.io.resv.tail)
+  val stUsCountNext  = st_US_ADDR_Q.wrapSub(stUsEffTail, stUsP2PtrNext)
+  val stUsAheadRaw   = stUsAhead + stUsP1Done.asUInt - st_beat.io.us_pop.asUInt
+  val stUsAheadNext  = Mux(stUsAheadRaw > stUsCountNext, stUsCountNext, stUsAheadRaw)
+  stUsP2Ptr := stUsP2PtrNext
+  stUsAhead := stUsAheadNext
+  stUsP1Ptr := st_US_ADDR_Q.wrapAdd(stUsP2PtrNext, stUsAheadNext(st_US_ADDR_Q.ptrW - 1, 0))
+
+  assert(stUsAhead <= st_US_ADDR_Q.wrapSub(st_US_ADDR_Q.io.resv.tail, stUsP2Ptr),
+    "VecLsu: stUsAhead exceeds the store US reservation count -- a squashed pass-1-complete range survived the clamp")
+  assert(!(st_p1_beat.io.req(0).valid && st_p1_beat.io.req(0).bits.uses_dcache),
+    "VecLsu: the pass-1 expander requested the D$ -- only pass 2 may write")
+  assert(stUsP1Ptr === st_US_ADDR_Q.wrapAdd(stUsP2Ptr, stUsAhead(st_US_ADDR_Q.ptrW - 1, 0)),
+    "VecLsu: stUsP1Ptr diverged from stUsP2Ptr + stUsAhead")
+  assert(!st_beat.io.us_head.valid || stUsAhead =/= 0.U,
+    "VecLsu: a pass-2 US head is valid while no range has completed pass 1 -- pass 2 would read a base that was never rewritten")
 
   //@req-spec-lsu.j3
   // THE STORE RANGE'S LCAM DUTY -- a pure SELECTOR, blocking nothing. One bit
@@ -1424,11 +1460,10 @@ class VecLsu(
   // cycle the new range stages, with no edge and nothing to lag.
   val stLcamDoneVld = RegInit(false.B)
   val stLcamDoneTag = RegInit(0.U((1 + stqAddrSz).W))
-  val stUsLcamOwed  = !(stLcamDoneVld && stLcamDoneTag === stUsStagedBits.stq_idx)
-  // A write-pass store is POST-COMMIT and `stUsWritePass` has no flush term, so
-  // its publication record must survive a flush too -- see VecBeatExpander.nlhdl.
-  when ((io.rob_flush || squash.io.kill(3)) && !stUsWritePass) { stLcamDoneVld := false.B }
+  val stUsLcamOwed  = !(stLcamDoneVld && stLcamDoneTag === stUsP1Bits.stq_idx)
+  when (io.rob_flush || squash.io.kill(5)) { stLcamDoneVld := false.B }
   st_beat.io.us_lcam_owed := stUsLcamOwed
+  st_p1_beat.io.us_lcam_owed := stUsLcamOwed
 
   // TEMP PROBE -- the store US drain FSM, every cycle it is staged but not
   // advancing. The relaxed CII gate wedges with a store that has both its address
@@ -1441,16 +1476,17 @@ class VecLsu(
     when (st_beat.io.us_pop) { stUsProbeStuck := 0.U } .otherwise { stUsProbeStuck := stUsProbeStuck + 1.U }
     when (stUsProbeStuck > 64.U && stUsProbeStuck(5, 0) === 0.U) {
       VecTrace.traceStruct("VecLsu", "st_drain_stuck", Seq(
-        ("drain_ptr",   stUsDrainPtr),
-        ("cursor",      stUsCursor),
-        ("write_pass",  stUsWritePass.asUInt),
-        ("staged_raw",  stUsStagedValidRaw.asUInt),
+        ("drain_ptr",   stUsP2Ptr),
+        ("cursor",      stUsP2Cursor),
+        ("p1_ptr",      stUsP1Ptr),
+        ("ahead",       stUsAhead),
+        ("staged_raw",  stUsP2Raw.asUInt),
         ("filled",      st_US_ADDR_Q.io.rd(0).resp.filled.asUInt),
         ("committed",   stUsCommitted.asUInt),
-        ("stq_idx",     stUsStagedBits.stq_idx),
+        ("stq_idx",     stUsP2Bits.stq_idx),
         ("stq_head",    vec.stq_head),
         ("stq_cmt_hd",  vec.stq_commit_head),
-        ("rob_idx",     stUsStagedBits.rob_idx),
+        ("rob_idx",     stUsP2Bits.rob_idx),
         ("lcam_owed",   stUsLcamOwed.asUInt),
         ("req0_valid",  st_beat.io.req(0).valid.asUInt),
         ("req0_ready",  st_beat.io.req(0).ready.asUInt),
@@ -1459,19 +1495,20 @@ class VecLsu(
   }
 
   for (i <- 0 until queuePorts) { st_US_ADDR_Q.io.consume(i).valid := false.B; st_US_ADDR_Q.io.consume(i).bits := 0.U }
-  for (i <- 1 to queuePorts) { st_US_ADDR_Q.io.rd(i).req.valid := false.B; st_US_ADDR_Q.io.rd(i).req.bits := 0.U }
+  for (i <- 2 to queuePorts) { st_US_ADDR_Q.io.rd(i).req.valid := false.B; st_US_ADDR_Q.io.rd(i).req.bits := 0.U }
 
-  val stUsXlateFire = st_beat.io.req(0).fire && st_beat.io.req(0).bits.uses_tlb && !stUsWritePass
+  val stP1Lane = lsuWidth - 1
+  val stUsXlateFire = st_p1_beat.io.req(0).fire && st_p1_beat.io.req(0).bits.uses_tlb
   // ONLY the range's FIRST beat may rewrite base: every beat translates, and each
   // later paddr is base+offset, so an unqualified write-back leaves the entry
   // pointing at whichever beat translated last and the write pass starts there.
-  val stUsXlateStagePrev = RegNext(stUsXlateFire && st_beat.io.req(0).bits.first, false.B)
-  val stUsXlateIdxPrev   = RegNext(stUsDrainPtr)
-  st_US_ADDR_Q.io.update.get(0).valid      := stUsXlateStagePrev && vec.xlate_resp(0).valid
+  val stUsXlateStagePrev = RegNext(stUsXlateFire && st_p1_beat.io.req(0).bits.first, false.B)
+  val stUsXlateIdxPrev   = RegNext(stUsP1Ptr)
+  st_US_ADDR_Q.io.update.get(0).valid      := stUsXlateStagePrev && vec.xlate_resp(stP1Lane).valid
   st_US_ADDR_Q.io.update.get(0).bits.idx   := stUsXlateIdxPrev
   st_US_ADDR_Q.io.update.get(0).bits.data  := {
-    val u = WireDefault(stUsStagedBits)
-    u.base := vec.xlate_resp(0).bits.paddr
+    val u = WireDefault(stUsP1Bits)
+    u.base := vec.xlate_resp(stP1Lane).bits.paddr
     u.asUInt
   }
   for (i <- 1 until queuePorts) { st_US_ADDR_Q.io.update.get(i).valid := false.B; st_US_ADDR_Q.io.update.get(i).bits := DontCare }
@@ -1481,8 +1518,8 @@ class VecLsu(
   val stUsDataMemberPtr = RegInit(0.U(log2Ceil(maxVecMembers).W))
   when (st_beat.io.us_pop) { stUsDataMemberPtr := 0.U }
     .elsewhen (st_beat.io.st_us_data_pop.get) { stUsDataMemberPtr := stUsDataMemberPtr + 1.U }
-  val stUsDataIdx = stUsStagedBits.us_data_base + stUsDataMemberPtr
-  st_US_DATA_Q.io.rd(0).req.valid := stUsWritePass
+  val stUsDataIdx = stUsP2Bits.us_data_base + stUsDataMemberPtr
+  st_US_DATA_Q.io.rd(0).req.valid := stUsP2Raw && (stUsAhead =/= 0.U)
   st_US_DATA_Q.io.rd(0).req.bits  := stUsDataIdx
   val stUsDataIdxPrev = RegNext(stUsDataIdx)
   val stUsDataValid = st_US_DATA_Q.io.rd(0).resp.filled && (stUsDataIdxPrev === stUsDataIdx)
@@ -1526,7 +1563,7 @@ class VecLsu(
   // is_write_pass, so it must follow whichever class the expander is servicing.
   // A bare SSI assignment here last-connect-wins and strands every US store in
   // its translate pass -- it never pops, never drains, and the fence hangs.
-  st_beat.io.is_write_pass.get := Mux(stUsStagedValid, stUsWritePass, stSsiDoPass2Prev)
+  st_beat.io.is_write_pass.get := Mux(stUsP2Valid, true.B, stSsiDoPass2Prev)
   val stSsiAdvance = PopCount(st_beat.io.ssi_pop)
   //@req-spec-lsu.b4
   // BOTH passes have to step over the hole, and the record must survive until
@@ -2100,15 +2137,24 @@ class VecLsu(
     // Lanes above 0 carry translate-pass beats only; the expander leaves the cursor
     // where it is when a lane does not fire, so the write pass degrades to one
     // beat per cycle instead of deadlocking.
-    val stLaneOk = if (w == 0) true.B else !st_beat.io.req(w).bits.uses_dcache
+    val stP1Here = w == stP1Lane
+    val stP1Wins = if (!stP1Here) false.B
+      else if (lsuWidth >= 2) st_p1_beat.io.req(0).valid
+      else st_p1_beat.io.req(0).valid && !st_beat.io.req(0).valid
+    val stLaneValid = Mux(stP1Wins, st_p1_beat.io.req(0).valid, st_beat.io.req(w).valid)
+    val stLaneBits  = Mux(stP1Wins, st_p1_beat.io.req(0).bits, st_beat.io.req(w).bits)
+    val stLaneOk = if (w == 0) true.B else !stLaneBits.uses_dcache
     arb.io.st_req(w).valid := Mux(stRpyValid(w), true.B,
-      st_beat.io.req(w).valid && stTagAvail && stLaneOk)
+      stLaneValid && stTagAvail && stLaneOk)
     arb.io.st_req(w).bits  := Mux(stRpyValid(w), stTagTable(stRpyPick(w)),
-      st_beat.io.req(w).bits)
+      stLaneBits)
     when (!stRpyValid(w)) {
       arb.io.st_req(w).bits.uop.v_mem_tag.get := stLaneTag(w)
     }
-    st_beat.io.req(w).ready := !stRpyValid(w) && arb.io.st_req(w).ready && stTagAvail && stLaneOk
+    st_beat.io.req(w).ready := !stP1Wins && !stRpyValid(w) && arb.io.st_req(w).ready && stTagAvail && stLaneOk
+    if (stP1Here) {
+      st_p1_beat.io.req(0).ready := stP1Wins && !stRpyValid(w) && arb.io.st_req(w).ready && stTagAvail && stLaneOk
+    }
 
     when (arb.io.vec_fire(w).valid && arb.io.vec_fire(w).bits.uop.uses_stq &&
           arb.io.vec_fire(w).bits.uses_dcache) {
@@ -2116,8 +2162,8 @@ class VecLsu(
         ("tag", arb.io.vec_fire(w).bits.uop.v_mem_tag.get), ("rpy", stRpyValid(w).asUInt),
         ("busy", stTagBusy), ("rpy_mask", stTagReplay)))
     }
-    when (st_beat.io.req(w).valid && !arb.io.st_req(w).ready) {
-      VecTrace.traceId("VecLsu", "st_blocked", st_beat.io.req(w).bits.uop.rob_idx, Seq(("lane", w.U),
+    when (stLaneValid && !arb.io.st_req(w).ready) {
+      VecTrace.traceId("VecLsu", "st_blocked", stLaneBits.uop.rob_idx, Seq(("lane", w.U),
         ("avail", stTagAvail.asUInt), ("rpy", stRpyValid(w).asUInt),
         ("busy", stTagBusy), ("rpy_mask", stTagReplay)))
     }
@@ -2174,8 +2220,8 @@ class VecLsu(
     val isUs     = fired.bits.lcam_range_len =/= 0.U
     val ldCandIsStaged = ldUsStagedValid &&
       fired.bits.uop.ldq_idx === ldUsStagedBits.ldq_idx
-    val stCandIsStaged = stUsStagedValidRaw &&
-      fired.bits.uop.stq_idx === stUsStagedBits.stq_idx
+    val stCandIsStaged = stUsP1Valid &&
+      fired.bits.uop.stq_idx === stUsP1Bits.stq_idx
     snoop.io.cand(w).valid          := fired.valid && fired.bits.uses_lcam &&
       (!isUs || Mux(isStoreWinner, stCandIsStaged, ldCandIsStaged))
     snoop.io.cand(w).bits.is_store       := isStoreWinner
@@ -2191,19 +2237,19 @@ class VecLsu(
     // than losing the presentation -- a lost one is silent absence, this is a
     // confident wrong answer.
     snoop.io.cand(w).bits.paddr          :=
-      Mux(isUs, Mux(isStoreWinner, stUsStagedBits.base, ldUsStagedBits.base),
+      Mux(isUs, Mux(isStoreWinner, stUsP1Bits.base, ldUsStagedBits.base),
                 fired.bits.vaddr)
     snoop.io.cand(w).bits.len            := Mux(isUs, fired.bits.lcam_range_len, 1.U << fired.bits.eew)
     snoop.io.cand(w).bits.eew            := fired.bits.eew
     snoop.io.cand(w).bits.active_mask    :=
-      Mux(isUs, expandElemMaskToBytes(Mux(isStoreWinner, stUsStagedBits.mask, ldUsStagedBits.mask), fired.bits.eew),
+      Mux(isUs, expandElemMaskToBytes(Mux(isStoreWinner, stUsP1Bits.mask, ldUsStagedBits.mask), fired.bits.eew),
                 fired.bits.byte_en.pad(maxVecMembers * vecVLen / 8))
     snoop.io.cand(w).bits.uop            := fired.bits.uop
     snoop.io.cand(w).bits.queue_idx      := Mux(isStoreWinner, stSsiActiveBase, ldSsiBase) + w.U
     snoop.io.cand(w).bits.ordinal        := Mux(isStoreWinner, stSsiActiveBase, ldSsiBase) + w.U
     snoop.io.cand(w).bits.q_base         := Mux(isStoreWinner, stSsiPass1Base, 0.U)
-    snoop.io.cand(w).bits.members        := Mux(isStoreWinner, stUsStagedBits.members, ldUsStagedBits.members)
-    snoop.io.cand(w).bits.us_data_base   := Mux(isStoreWinner, stUsStagedBits.us_data_base, 0.U)
+    snoop.io.cand(w).bits.members        := Mux(isStoreWinner, stUsP1Bits.members, ldUsStagedBits.members)
+    snoop.io.cand(w).bits.us_data_base   := Mux(isStoreWinner, stUsP1Bits.us_data_base, 0.U)
     //@req-spec-memord.a22
     // Answered from the data queues' OWN filled bits. This was previously
     // approximated as a constant true on the argument that resv claims the
@@ -2220,9 +2266,9 @@ class VecLsu(
     // candidate is one element at the same ordinal as its address entry.
     val stUsDataFilled = {
       val f    = st_US_DATA_Q.io.filled_vec
-      val base = stUsStagedBits.us_data_base
+      val base = stUsP1Bits.us_data_base
       (0 until usQueueEntries).map { k =>
-        !(k.U < stUsStagedBits.members) || f((base + k.U)(st_US_DATA_Q.idxW - 1, 0))
+        !(k.U < stUsP1Bits.members) || f((base + k.U)(st_US_DATA_Q.idxW - 1, 0))
       }.reduce(_ && _)
     }
     val stSsiDataFilled =
@@ -2255,7 +2301,7 @@ class VecLsu(
   for (w <- 0 until lsuWidth) {
     assert(!(snoop.io.cand(w).fire && snoop.io.cand(w).bits.is_store &&
              snoop.io.cand(w).bits.is_unit_stride) ||
-           stUsStagedBits.stq_idx === snoop.io.cand(w).bits.uop.stq_idx,
+           stUsP1Bits.stq_idx === snoop.io.cand(w).bits.uop.stq_idx,
       "VecLsu: an LCAM presentation named a DIFFERENT store than the one currently staged -- the duty and the staged range have diverged")
     assert(!(snoop.io.cand(w).fire && !snoop.io.cand(w).bits.is_store &&
              snoop.io.cand(w).bits.is_unit_stride) ||
@@ -2266,31 +2312,12 @@ class VecLsu(
   // Pass 1 must not end still owing, unless nothing was active. An all-skip
   // range fires no beat, so it never presents -- and owes nothing, because it
   // touches no memory.
-  assert(!(st_beat.io.us_pop && stUsLcamOwed) || stUsStagedBits.mask === 0.U,
-    "VecLsu: a US store range completed its drain still owing an LCAM presentation, and it had active elements -- an ordering publication was lost")
-
-  // THE INTERLOCK, DEMOTED TO A DETECTOR. Blocking the write pass on this would
-  // deadlock: promotion is what ends the supply of pass-1 beats the duty needs
-  // to ride, so the interlock removes the very opportunity it waits for. Same
-  // safety property, cannot wedge. Where a duty rides a FINITE EVENT STREAM, an
-  // interlock that stalls the stream can never be the enforcement mechanism.
-  // SAME EXEMPTION AS ITS SIBLING ABOVE, AND FOR THE SAME REASON. A range with no
-  // active elements owes no presentation: it touches no memory, so there is
-  // nothing for a younger scalar load to be ordered against. Without the
-  // exemption this fires on any all-skip or vl=0 store -- promotion needs only
-  // `us_cursor_wr >= stUsTotalElems`, and with `stUsTotalElems` = 0 that is
-  // satisfied immediately while `stUsLcamOwed` is still true, because a SKIP
-  // advances the cursor with no `req.fire` at all (`advOk` takes the isSkip leg).
-  // Caught by inspection against `:1650`, not by a firing: the sibling carried the
-  // exemption and this one did not. Cf. spec §0c -- an assertion must be scoped to
-  // every case that shares its signal, and `stUsWritePass` is shared with the
-  // zero-element range.
-  //
-  // NOTE ON WHY `:1650` NEVER CORROBORATES THIS ONE: `stUsWritePass` is set
-  // strictly before `us_pop`, so this assertion is fatal first and `:1650`'s guard
-  // is unreachable on any row. THE TWO ARE ONE DETECTOR ON ORDERED STATES, NOT TWO
-  // INDEPENDENT ONES -- do not read `:1650`'s silence as evidence about the design.
-  assert(!(stUsWritePass && stUsLcamOwed) || stUsStagedBits.mask === 0.U,
+  val stUsP1DonePrev     = RegNext(stUsP1Done, false.B)
+  val stUsP1DoneBitsPrev = RegNext(stUsP1Bits)
+  val stUsP1AbandonPrev  = RegNext(io.rob_flush || squash.io.kill(5), false.B)
+  assert(!(stUsP1DonePrev && !stUsP1AbandonPrev &&
+           !(stLcamDoneVld && stLcamDoneTag === stUsP1DoneBitsPrev.stq_idx)) ||
+         stUsP1DoneBitsPrev.mask === 0.U,
     "VecLsu: pass 1 completed without presenting the range to the LCAM, and it had active elements -- no younger scalar load can be ordered against this store")
 
   snoop.io.st_us_filled  := st_US_DATA_Q.io.filled_vec
@@ -2340,7 +2367,7 @@ class VecLsu(
 
   // =========================================================================
   // ---- squash: kill_uop roster (fixed order: 0 ld_msk, 1 st_msk, 2 ld_beat,
-  // 3 st_beat, 4 gcopy) ----
+  // 3 st_beat, 4 gcopy, 5 st_p1_beat) ----
   // =========================================================================
   //@req-spec-lsu.i6
   squash.io.kill_uop(0).valid := ldStreamerBusy
@@ -2359,12 +2386,17 @@ class VecLsu(
   squash.io.kill_uop(2).bits  := ldBeatKillUop
 
   val stBeatKillUop = WireDefault(0.U.asTypeOf(new MicroOp))
-  stBeatKillUop.rob_idx := stUsStagedBits.rob_idx
-  squash.io.kill_uop(3).valid := stUsStagedValid || (0 until lsuWidth).map(i => st_beat.io.ssi_head(i).valid).reduce(_ || _)
+  stBeatKillUop.rob_idx := stUsP2Bits.rob_idx
+  squash.io.kill_uop(3).valid := stUsP2Valid || (0 until lsuWidth).map(i => st_beat.io.ssi_head(i).valid).reduce(_ || _)
   squash.io.kill_uop(3).bits  := stBeatKillUop
 
   squash.io.kill_uop(4).valid := gcopy.io.launch.valid
   squash.io.kill_uop(4).bits  := gcopy.io.launch.bits.uop
+
+  val stP1KillUop = WireDefault(0.U.asTypeOf(new MicroOp))
+  stP1KillUop.rob_idx := stUsP1Bits.rob_idx
+  squash.io.kill_uop(5).valid := stUsP1Valid
+  squash.io.kill_uop(5).bits  := stP1KillUop
 
   // =========================================================================
   // ---- 6. Completion: store group-safe / busy-clear, and the exception tap ----
@@ -2377,8 +2409,7 @@ class VecLsu(
   // A store's group-safe (translate-pass complete) and, for a non-shared
   // store, its busy-clear fire together on the SAME event; a shared store's
   // busy-clear instead waits for dgen's last SSI push (decision c9).
-  val stUsPass1CompleteThisCycle = stUsStagedValidRaw && !stUsWritePass &&
-    st_beat.io.us_cursor_wr.valid && (st_beat.io.us_cursor_wr.bits >= stUsTotalElems)
+  val stUsPass1CompleteThisCycle = stUsP1Done
   val stSsiPass1CompleteThisCycle = Wire(Vec(lsuWidth, Bool()))
   for (i <- 0 until lsuWidth) {
     val entry = st_SSI_ADDR_Q.io.rd(i).resp.data.asTypeOf(new VecElemAccess)
@@ -2414,7 +2445,7 @@ class VecLsu(
   // is resolved with load priority, and the losing event is dropped rather
   // than queued.
   io.vec_clr_unsafe.valid := ldGroupSafeAny || stGroupSafeUs || stGroupSafeSsi
-  io.vec_clr_unsafe.bits  := Mux(ldGroupSafeAny, ldGroupSafeRobIdx, Mux(stGroupSafeUs, stUsStagedBits.rob_idx, ssiPass1RobIdx))
+  io.vec_clr_unsafe.bits  := Mux(ldGroupSafeAny, ldGroupSafeRobIdx, Mux(stGroupSafeUs, stUsP1Bits.rob_idx, ssiPass1RobIdx))
 
   // SIZE THE DROPPED EVENT. The port above is single and the priority is fixed, so
   // a store whose group-safe collides with a load's is simply LOST -- there is no
@@ -2430,7 +2461,7 @@ class VecLsu(
   val clrUnsafeDrop   = ldGroupSafeAny && stGroupSafeAny
   when (clrUnsafeDrop) {
     VecTrace.traceId("VecLsu", "clr_unsafe_drop",
-      Mux(stGroupSafeUs, stUsStagedBits.rob_idx, ssiPass1RobIdx),
+      Mux(stGroupSafeUs, stUsP1Bits.rob_idx, ssiPass1RobIdx),
       Seq(("ld_rob", ldGroupSafeRobIdx), ("is_us", stGroupSafeUs.asUInt)))
   }
   when (ldGroupSafeAny || stGroupSafeAny) {
@@ -2441,7 +2472,7 @@ class VecLsu(
   //@req-spec-lsu.a9
   vec.group_safe.valid        := io.vec_clr_unsafe.valid
   vec.group_safe.bits.is_load := ldGroupSafeAny
-  vec.group_safe.bits.idx     := Mux(ldGroupSafeAny, ldGroupSafeLdqIdx, Mux(stGroupSafeUs, stUsStagedBits.stq_idx, ssiPass1StqIdx))
+  vec.group_safe.bits.idx     := Mux(ldGroupSafeAny, ldGroupSafeLdqIdx, Mux(stGroupSafeUs, stUsP1Bits.stq_idx, ssiPass1StqIdx))
 
   // Assumption (see report): a unit-stride store is never is_shared -- segment
   // count only pairs with indexed/strided addressing in this design, and
@@ -2452,17 +2483,17 @@ class VecLsu(
   val stPassDoneShared = dgenLastSsiPush && dgenReqIsShared
   vec.st_pass_done.valid := stPassDoneUs || stPassDoneSsi || stPassDoneShared
   vec.st_pass_done.bits := Mux(stPassDoneShared, dgen.io.ssi_data_enq.bits.data.stq_idx,
-    Mux(stPassDoneUs, stUsStagedBits.stq_idx, ssiPass1StqIdx))
+    Mux(stPassDoneUs, stUsP1Bits.stq_idx, ssiPass1StqIdx))
 
   //@req-spec-lsu.j11
-  val stUsPass2Done = stUsStagedValidRaw && stUsWritePass && st_beat.io.us_pop
+  val stUsPass2Done = stUsP2Valid && st_beat.io.us_pop
   val stSsiPass2Done = Wire(Vec(lsuWidth, Bool()))
   for (i <- 0 until lsuWidth) {
     val entry = st_SSI_ADDR_Q.io.rd(i).resp.data.asTypeOf(new VecElemAccess)
     stSsiPass2Done(i) := stSsiDoPass2Prev && st_beat.io.ssi_pop(i) && entry.last
   }
   vec.st_drain_done.valid := stUsPass2Done || stSsiPass2Done.reduce(_ || _)
-  vec.st_drain_done.bits  := Mux(stUsPass2Done, stUsStagedBits.stq_idx,
+  vec.st_drain_done.bits  := Mux(stUsPass2Done, stUsP2Bits.stq_idx,
     PriorityMux(stSsiPass2Done, (0 until lsuWidth).map(i => st_SSI_ADDR_Q.io.rd(i).resp.data.asTypeOf(new VecElemAccess).uop.stq_idx)))
 
   // ---- exception, from the translate responses ----
@@ -2580,11 +2611,13 @@ class VecLsu(
   //@formal-anchor VecLsuChecks
   layer.block(BoomSvaLayer) {
     VecLsuChecks(
-      stUsWritePass     = stUsWritePass,
+      stUsWritePass     = stUsP2Valid,
       stSsiPass2Prev    = stSsiDoPass2Prev,
-      stUsCursorWrValid = st_beat.io.us_cursor_wr.valid,
-      stUsCursorWrBits  = st_beat.io.us_cursor_wr.bits,
-      stUsTotalElems    = stUsTotalElems,
+      stUsP1Done        = stUsP1Done,
+      stUsSquashNow     = io.rob_flush || squash.io.q_squash(stUsQIdx).valid,
+      stUsAhead         = stUsAhead,
+      stUsP2Ptr         = stUsP2Ptr,
+      stUsUpdateIdx     = st_US_ADDR_Q.io.update.get(0).bits.idx,
       stUsUpdateValid   = st_US_ADDR_Q.io.update.get(0).valid,
       stBeatReqValid    = st_beat.io.req(0).valid,
       stBeatUsHead      = st_beat.io.us_head.valid,

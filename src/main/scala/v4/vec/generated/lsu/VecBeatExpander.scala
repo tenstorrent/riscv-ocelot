@@ -41,7 +41,7 @@ class VecBeatExpander(
   require(isPow2(dmemBeatBytes), s"VecBeatExpander: dmemBeatBytes ($dmemBeatBytes) must be a power of two")
   require(dmemBeatBytes <= (1 << corePgIdxBits),
     s"VecBeatExpander: dmemBeatBytes ($dmemBeatBytes) must not exceed the page size")
-  require((dcacheArbiterMode == "single" && nLanes == 1) || (dcacheArbiterMode == "dual-dynamic" && nLanes == 2),
+  require((dcacheArbiterMode == "single" && nLanes == 1) || (dcacheArbiterMode == "dual-dynamic" && (nLanes == 1 || nLanes == 2)),
     s"VecBeatExpander: nLanes ($nLanes) disagrees with VectorParams.dcacheArbiterMode ($dcacheArbiterMode)")
 
   val vLenBytes   = vecVLen / 8
