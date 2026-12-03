@@ -203,7 +203,9 @@ class VecCiiTagTable(
   } else {
     brKillNow  := VecInit(Seq.fill(nTags)(false.B))
     tag_valid  := (tag_valid | allocMask) & ~freeMask
-    tag_killed := (tag_killed | killMask) & ~allocMask
+    //@req-spec-cii.e22
+    // A freed tag's killed bit is dropped with its valid bit (VecCiiFlush asserts killed => valid outside alloc).
+    tag_killed := (tag_killed | killMask) & ~allocMask & ~freeMask
   }
 
   io.tag_free_mask := ~tag_valid

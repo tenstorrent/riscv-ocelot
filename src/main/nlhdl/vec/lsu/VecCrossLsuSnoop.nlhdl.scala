@@ -565,3 +565,9 @@ Instantiates nothing. Its seams, and what each side owes:
   - VecCiiFlush is the dependency of paragraph 7 — plan step G2 must not land
     before F6.
 <|end_dependencies|>
+
+<|begin_delta|>
+DELTA (ordering gate, spec-memord.e14): one more output, `t1_presented` (UInt(numStqEntries)), bit i = the
+tier-1 summary valid bit of STQ row i (the store has presented its first range/element search). VecLsu uses it
+to gate vector-load admission and D$ grant on older unpresented vector stores.
+<|end_delta|>

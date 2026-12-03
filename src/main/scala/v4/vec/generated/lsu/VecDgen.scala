@@ -94,6 +94,9 @@ class VecDgenIO(implicit p: Parameters) extends BoomBundle
 
   val ssi_data_enq = Decoupled(new VecDgenSsiEnqBits)
   val us_data_enq  = Decoupled(new VecDgenUsEnqBits)
+  //@req-spec-lsu.j20
+  // One pulse when the request's data half is fully enqueued: the store's STQ data bit.
+  val done         = Output(Valid(UInt((1 + stqAddrSz).W)))
 
   val brupdate  = Input(new BrUpdateInfo)
   val rob_flush = Input(Bool())
@@ -284,8 +287,13 @@ class VecDgen(implicit p: Parameters) extends BoomModule
   val retireSsi  = io.cursor.fire && !isUs && io.cursor.bits.last
   val retireUs   = usPushFire && isLastMbr
 
+  io.done.valid := retireZero || retireSsi || retireUs
+  io.done.bits  := req_uop.stq_idx
+
   when (accept) {
-    req_valid := true.B
+    // A request accepted on the very cycle of a flush / mispredict that kills it must not become resident: its
+    // queue region is squashed in the same cycle and the later enqueue would land outside the region.
+    req_valid := !IsKilledByBranch(io.brupdate, io.rob_flush, io.req.bits.uop)
   } .elsewhen (killed) {
     req_valid := false.B
   } .elsewhen (retireZero || retireSsi || retireUs) {

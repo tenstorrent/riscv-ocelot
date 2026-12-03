@@ -246,8 +246,8 @@ class VecLsu(
     // is tied off here; the queue's own tail then only moves on claim/free/
     // squash, staying conservatively larger than resv's view until the whole
     // entry retires and its region is freed below.
-    queueSeq(q).io.resv.release_tail.valid := false.B
-    queueSeq(q).io.resv.release_tail.bits  := 0.U
+    queueSeq(q).io.resv.release_tail.valid := resv.io.release_tail_valid(q)
+    queueSeq(q).io.resv.release_tail.bits  := resv.io.release_tail(q)
 
     queueSeq(q).io.resv.free.valid        := resv.io.region_free(q).valid
     queueSeq(q).io.resv.free.bits.base    := resv.io.region_free(q).bits.base
@@ -621,7 +621,14 @@ class VecLsu(
   // so the op would never pulse and never retire the flag (see the leak note at
   // the clear below).
   val ldWinnerKilled = IsKilledByBranch(io.brupdate, io.rob_flush, ldWinnerUop)
-  val ldPresent = ldWinnerValid && !ldWinnerKilled && !ldStreamerBusy && !lcbWalkBusy &&
+  //@req-spec-memord.e14
+  // The ordering gate also applies at ADMISSION: an admitted load owns LCB entries from the allocation walk on, so a load
+  // parked behind an unpresented older store would hold them against the older load the store's commit waits for.
+  val ldWinnerOrdGate = (0 until numStqEntries).map { i =>
+    vec.stq_vec_valid(i) && !snoop.io.t1_presented(i) &&
+      EntryValidFromAge(vec.stq_head, vec.ldq_next_stq_idx(GetRealLSQIdx(ldWinnerFullIdx)), i.U((stqAddrSz + 1).W))
+  }.reduce(_ || _)
+  val ldPresent = ldWinnerValid && !ldWinnerKilled && !ldStreamerBusy && !lcbWalkBusy && !ldWinnerOrdGate &&
     ldWinnerDrainNext && (ldWinnerIsRange || ldSsiSlackRoomFwd)
   when (ldWinnerValid && !ldWinnerKilled && !ldStreamerBusy && !lcbWalkBusy && !ldWinnerDrainNext) {
     VecTrace.traceId("VecLsu", "ld_admit_out_of_drain_order", ldWinnerUop.rob_idx, Seq(
@@ -1044,6 +1051,13 @@ class VecLsu(
   // the one masked store that passed. The safety argument offered for it cited
   // `stStreamerBusy`, which is TRUE and about the WRONG PAIR: it orders AGEN
   // pulses against each other, not the DGEN grant against the mask fire.
+  //@req-spec-lsu.j19
+  // The per-row DGEN base is held from the AGEN pulse to the DGEN grant. A store killed in between never clears it, and the
+  // NEXT store allocated to that STQ row would see a stale valid, take the dead store's base and enqueue its data outside
+  // its own region. Re-allocating the row drops the stale capture (the new store's AGEN pulse is always later).
+  for (w <- 0 until coreWidth) {
+    when (vec.st_alloc(w).valid) { stDgenBaseVld(GetRealLSQIdx(vec.st_alloc(w).bits)) := false.B }
+  }
   when (stOpPulse) {
     val agenIdx = GetRealLSQIdx(st_opnd.io.out.bits.uop.stq_idx)
     stDgenVlTbl(agenIdx)   := st_opnd.io.out.bits.vl
@@ -1158,6 +1172,9 @@ class VecLsu(
   val ldLcamDoneTag = Reg(UInt((1 + ldqAddrSz).W))
   val ldUsLcamOwed  = !(ldLcamDoneVld && ldLcamDoneTag === ldUsStagedBits.ldq_idx)
   when (io.rob_flush || squash.io.kill(2)) { ldLcamDoneVld := false.B }
+  //@req-spec-lsu.j19
+  // Same identity hazard as the store latch: a re-allocated LDQ index must not inherit a squashed load's discharged duty.
+  when (vec.ld_alloc.map(a => a.valid && a.bits === ldLcamDoneTag).reduce(_ || _)) { ldLcamDoneVld := false.B }
   ld_beat.io.us_lcam_owed := ldUsLcamOwed
 
   when (ld_beat.io.us_cursor_wr.valid) { ldUsCursor := ld_beat.io.us_cursor_wr.bits }
@@ -1304,6 +1321,11 @@ class VecLsu(
     (ldUsDistFromTail(ldUsDrainPtr) <= ldUsDistFromTail(ldUsNewTail))
   when (ldUsSquashRewind) {
     ldUsDrainPtr := ldUsNewTail
+    //@req-spec-lsu.i3
+    // The queue squash lands one cycle AFTER the kill pulse that clears the cursor, and the doomed range can still fire a
+    // beat in between: its advance is then written over the kill's zero and the NEXT range staged at the rewound pointer
+    // starts mid-range (member bytes never fetched, the LCB entry short forever). Rewinding the pointer rewinds the cursor.
+    ldUsCursor := 0.U
   }
   ld_US_ADDR_Q.io.consume(0).valid := ldUsRetire
   ld_US_ADDR_Q.io.consume(0).bits  := ldUsDrainPtr
@@ -1419,6 +1441,17 @@ class VecLsu(
   when (io.rob_flush || squash.io.kill(5)) { stUsP1Cursor := 0.U }
 
   val stUsQIdx       = queueSeq.indexOf(st_US_ADDR_Q)
+  //@req-spec-lsu.i3
+  // Same one-cycle skew as the load cursor: the queue squash lands after the kill pulse that cleared the cursors, and a
+  // doomed range can still advance its cursor in between. A cursor belongs to a pointer; when the squash rewinds the pointer
+  // (the pointer is at or beyond the new tail) the cursor restarts, or the next range staged there resumes mid-range.
+  val stUsNewTail = squash.io.q_squash(stUsQIdx).bits(st_US_ADDR_Q.ptrW - 1, 0)
+  val stUsQTailNow = st_US_ADDR_Q.io.resv.tail
+  def stUsDistFromTail(x: UInt): UInt = (stUsQTailNow - x)(st_US_ADDR_Q.ptrW - 1, 0)
+  val stUsP1Rewind = squash.io.q_squash(stUsQIdx).valid && (stUsDistFromTail(stUsP1Ptr) <= stUsDistFromTail(stUsNewTail))
+  val stUsP2Rewind = squash.io.q_squash(stUsQIdx).valid && (stUsDistFromTail(stUsP2Ptr) <= stUsDistFromTail(stUsNewTail))
+  when (stUsP1Rewind) { stUsP1Cursor := 0.U }
+  when (stUsP2Rewind) { stUsP2Cursor := 0.U }
   val stUsP2PtrNext  = Mux(st_beat.io.us_pop, st_US_ADDR_Q.wrapAdd(stUsP2Ptr, 1.U), stUsP2Ptr)
   val stUsEffTail    = Mux(squash.io.q_squash(stUsQIdx).valid,
     squash.io.q_squash(stUsQIdx).bits(st_US_ADDR_Q.ptrW - 1, 0), st_US_ADDR_Q.io.resv.tail)
@@ -1461,8 +1494,22 @@ class VecLsu(
   val stLcamDoneVld = RegInit(false.B)
   val stLcamDoneTag = RegInit(0.U((1 + stqAddrSz).W))
   val stUsLcamOwed  = !(stLcamDoneVld && stLcamDoneTag === stUsP1Bits.stq_idx)
-  when (io.rob_flush || squash.io.kill(5)) { stLcamDoneVld := false.B }
-  st_beat.io.us_lcam_owed := stUsLcamOwed
+  //@req-spec-lsu.j18
+  // A COMMITTED store survives a pipeline flush (an order-fail refetch of a younger load): its pass 1
+  // already presented, so the done latch must survive too or the duty is owed forever and the drain stalls.
+  val stUsP1Committed = EntryValidFromAge(vec.stq_head, vec.stq_commit_head, stUsP1Bits.stq_idx)
+  // ...but only if the latch still names THIS store: a wrong-path store presented after it leaves its own tag behind, and the
+  // committed survivor then owes a duty that nothing will ever discharge (drain wedged with lcam_owed=1).
+  when ((io.rob_flush || squash.io.kill(5)) && !(stUsP1Committed && stLcamDoneTag === stUsP1Bits.stq_idx)) { stLcamDoneVld := false.B }
+  //@req-spec-lsu.j19
+  // The duty latch is ARMED BY IDENTITY, so a squashed store's stale tag must not survive the re-allocation of its
+  // STQ index to a new store (squash rolls the tail back and the SAME index is handed out again): the new store would
+  // see its duty as already discharged, never present its range, and its rob_unsafe bit would never clear.
+  when (vec.st_alloc.map(a => a.valid && a.bits === stLcamDoneTag).reduce(_ || _)) { stLcamDoneVld := false.B }
+  //@req-spec-lsu.j17
+  // Pass 2 (the write pass) never carries the LCAM duty: pass 1 owns it and runs ahead, so by the time pass 2
+  // drains an entry the owed latch describes a LATER entry and would wedge the drain.
+  st_beat.io.us_lcam_owed := false.B
   st_p1_beat.io.us_lcam_owed := stUsLcamOwed
 
   // TEMP PROBE -- the store US drain FSM, every cycle it is staged but not
@@ -1851,7 +1898,32 @@ class VecLsu(
   // Replay candidates also come from the register alone, for the same loop reason.
   val ldRpyPick  = Wire(Vec(lsuWidth, UInt(ldRespTagSz.W)))
   val ldRpyValid = Wire(Vec(lsuWidth, Bool()))
-  var ldRpyMask: UInt = ldTagReplay
+  //@req-spec-memord.e13
+  // A replay whose load is HELD (order hold / forwarding wait) must not occupy the replay pick: the pick is
+  // lowest-tag-first, so a held younger load's parked beats would sit ahead of an OLDER load's replayed beat
+  // forever -- the older load can never finish, the store it precedes never commits, the hold never releases.
+  //@req-spec-memord.e14
+  // ORDERING GATE (precedes any order-fail recovery). A vector load must not reach the D$ while an OLDER vector store in
+  // the STQ has not yet presented its range: that store's later search cannot see a load that already read the line, and
+  // the refetch recovery cannot repair a committed vector store whose data half is still in flight (its DGEN is flushed
+  // with the pipeline). Once the store has presented, tier 1 sees it and the order hold covers the overlap. Age is by the
+  // load's own next_stq_idx, so only OLDER stores gate.
+  val vecLdStGate = Wire(Vec(numLdqEntries, Bool()))
+  for (j <- 0 until numLdqEntries) {
+    vecLdStGate(j) := (0 until numStqEntries).map { i =>
+      vec.stq_vec_valid(i) && !snoop.io.t1_presented(i) &&
+        EntryValidFromAge(vec.stq_head, vec.ldq_next_stq_idx(j), i.U((stqAddrSz + 1).W))
+    }.reduce(_ || _)
+  }
+  val vecHoldLdq = hold.io.hold_ldq | vecLdStGate.asUInt
+  val ldTagHeld = VecInit((0 until nLdTags).map(t => vecHoldLdq(GetRealLSQIdx(ldTagTable(t).uop.ldq_idx)))).asUInt
+  //@req-spec-lsu.j21
+  // A beat killed at s1 (ordering match against an older unexecuted load / scalar store) backs off before replaying: both
+  // lanes' D$ banks collide when a vector replay and a scalar load retry re-arrive in lockstep, and the lane-1 loser is
+  // nacked by the data-bank conflict every period, so an older scalar load at the ROB head never completes.
+  val ldRpyWait = RegInit(VecInit(Seq.fill(nLdTags)(0.U(3.W))))
+  val ldRpyReady = VecInit(ldRpyWait.map(_ === 0.U)).asUInt
+  var ldRpyMask: UInt = ldTagReplay & (~ldTagHeld).asUInt & ldRpyReady
   for (w <- 0 until lsuWidth) {
     ldRpyValid(w) := ldRpyMask.orR
     ldRpyPick(w)  := PriorityEncoder(ldRpyMask)
@@ -1942,6 +2014,10 @@ class VecLsu(
     Mux(vec.s1_kill(w), RegNext(ldFiredOH(w), 0.U(nLdTags.W)), 0.U(nLdTags.W))).reduce(_ | _)
 
   ldTagBusy   := (ldTagBusy | ldTagSet.reduce(_ | _)) & (~ldTagClr.reduce(_ | _)).asUInt
+  for (t <- 0 until nLdTags) {
+    when (ldKillSet(t)) { ldRpyWait(t) := 6.U }
+    .elsewhen (ldRpyWait(t) =/= 0.U) { ldRpyWait(t) := ldRpyWait(t) - 1.U }
+  }
   // ldKillSet is OR-ed AFTER the clears, for the same reason stKillSet is: a killed
   // beat that was itself a replay has its bit in ldRpyClr from firing, and the kill
   // must win or the beat is lost.
@@ -2005,15 +2081,30 @@ class VecLsu(
   // under; firing without one would leave the response unable to find its request.
   // A replay outranks a fresh beat on its lane: it is older, its tag is already
   // spent, and the group it belongs to cannot complete until it lands.
+  //@req-spec-memord.e16
+  // A unit-stride load's range is presented to the LCAM by ONE beat (the duty beat). No OTHER beat of that load may reach
+  // the D$ before that presentation: if the duty beat is refused by the arbiter while a sibling is granted, the sibling reads
+  // the line unchecked and returns data from before an older store's drain (the order hold only covers beats fired later).
+  val ldDutyDone = RegInit(VecInit(Seq.fill(numLdqEntries)(false.B)))
   for (w <- 0 until lsuWidth) {
+    when (snoop.io.cand(w).fire && !snoop.io.cand(w).bits.is_store) {
+      ldDutyDone(GetRealLSQIdx(snoop.io.cand(w).bits.uop.ldq_idx)) := true.B
+    }
+  }
+  for (w <- 0 until coreWidth) {
+    when (vec.ld_alloc(w).valid) { ldDutyDone(GetRealLSQIdx(vec.ld_alloc(w).bits)) := false.B }
+  }
+  for (w <- 0 until lsuWidth) {
+    val freshBeatOk = ld_beat.io.req(w).bits.uses_lcam ||
+      ldDutyDone(GetRealLSQIdx(ld_beat.io.req(w).bits.uop.ldq_idx))
     arb.io.ld_req(w).valid := Mux(ldRpyValid(w), true.B,
-      ld_beat.io.req(w).valid && ldTagAvail)
+      ld_beat.io.req(w).valid && ldTagAvail && freshBeatOk)
     arb.io.ld_req(w).bits  := Mux(ldRpyValid(w), ldTagTable(ldRpyPick(w)),
       ld_beat.io.req(w).bits)
     when (!ldRpyValid(w)) {
       arb.io.ld_req(w).bits.uop.v_mem_tag.get := ldLaneTag(w)
     }
-    ld_beat.io.req(w).ready := !ldRpyValid(w) && arb.io.ld_req(w).ready && ldTagAvail
+    ld_beat.io.req(w).ready := !ldRpyValid(w) && arb.io.ld_req(w).ready && ldTagAvail && freshBeatOk
 
     when (arb.io.vec_fire(w).valid && !arb.io.vec_fire(w).bits.uop.uses_stq) {
       VecTrace.traceId("VecLsu", "ld_fire", arb.io.vec_fire(w).bits.uop.rob_idx, Seq(("lane", w.U),
@@ -2180,7 +2271,7 @@ class VecLsu(
     arb.io.dmem_req_ready(w) := vec.dmem_req_ready(w)
   }
   arb.io.lcb_free_count := lcb.io.free_count
-  arb.io.hold_ldq        := hold.io.hold_ldq
+  arb.io.hold_ldq        := vecHoldLdq
 
   vec.vec_claim := arb.io.vec_claim
   vec.vec_fire  := arb.io.vec_fire
@@ -2222,8 +2313,12 @@ class VecLsu(
       fired.bits.uop.ldq_idx === ldUsStagedBits.ldq_idx
     val stCandIsStaged = stUsP1Valid &&
       fired.bits.uop.stq_idx === stUsP1Bits.stq_idx
+    //@req-spec-memord.e7
+    // A REPLAYED load beat (nacked / s1-killed) still carries the range duty after the staged range
+    // was popped: it must present again (from its own vaddr, whole range, all bytes), or the replay
+    // reaches the D$ with no ordering check at all and returns stale data past an undrained store.
     snoop.io.cand(w).valid          := fired.valid && fired.bits.uses_lcam &&
-      (!isUs || Mux(isStoreWinner, stCandIsStaged, ldCandIsStaged))
+      (!isUs || Mux(isStoreWinner, stCandIsStaged, true.B))
     snoop.io.cand(w).bits.is_store       := isStoreWinner
     snoop.io.cand(w).bits.is_unit_stride := isUs
     //@req-spec-lsu.j3
@@ -2237,12 +2332,12 @@ class VecLsu(
     // than losing the presentation -- a lost one is silent absence, this is a
     // confident wrong answer.
     snoop.io.cand(w).bits.paddr          :=
-      Mux(isUs, Mux(isStoreWinner, stUsP1Bits.base, ldUsStagedBits.base),
+      Mux(isUs, Mux(isStoreWinner, stUsP1Bits.base, Mux(ldCandIsStaged, ldUsStagedBits.base, fired.bits.vaddr)),
                 fired.bits.vaddr)
     snoop.io.cand(w).bits.len            := Mux(isUs, fired.bits.lcam_range_len, 1.U << fired.bits.eew)
     snoop.io.cand(w).bits.eew            := fired.bits.eew
     snoop.io.cand(w).bits.active_mask    :=
-      Mux(isUs, expandElemMaskToBytes(Mux(isStoreWinner, stUsP1Bits.mask, ldUsStagedBits.mask), fired.bits.eew),
+      Mux(isUs, expandElemMaskToBytes(Mux(isStoreWinner, stUsP1Bits.mask, Mux(ldCandIsStaged, ldUsStagedBits.mask, ~0.U(ldUsStagedBits.mask.getWidth.W))), fired.bits.eew),
                 fired.bits.byte_en.pad(maxVecMembers * vecVLen / 8))
     snoop.io.cand(w).bits.uop            := fired.bits.uop
     snoop.io.cand(w).bits.queue_idx      := Mux(isStoreWinner, stSsiActiveBase, ldSsiBase) + w.U
@@ -2283,15 +2378,20 @@ class VecLsu(
   val stLcamPresented = (0 until lsuWidth).map { w =>
     snoop.io.cand(w).fire && snoop.io.cand(w).bits.is_store && snoop.io.cand(w).bits.is_unit_stride
   }.reduce(_ || _)
+  //@req-spec-memord.e8
+  // Only a presentation by the STAGED load discharges the duty; a REPLAYED beat of an already
+  // popped load presents again for ordering only.
+  def ldStagedCand(w: Int): Bool =
+    ldUsStagedValid && ldUsStagedBits.ldq_idx === snoop.io.cand(w).bits.uop.ldq_idx
   val ldLcamPresented = (0 until lsuWidth).map { w =>
-    snoop.io.cand(w).fire && !snoop.io.cand(w).bits.is_store && snoop.io.cand(w).bits.is_unit_stride
+    snoop.io.cand(w).fire && !snoop.io.cand(w).bits.is_store && snoop.io.cand(w).bits.is_unit_stride && ldStagedCand(w)
   }.reduce(_ || _)
   when (stLcamPresented) { stLcamDoneVld := true.B }
   when (ldLcamPresented) { ldLcamDoneVld := true.B }
   for (w <- 0 until lsuWidth) {
     when (snoop.io.cand(w).fire && snoop.io.cand(w).bits.is_unit_stride) {
       when (snoop.io.cand(w).bits.is_store) { stLcamDoneTag := snoop.io.cand(w).bits.uop.stq_idx }
-        .otherwise                          { ldLcamDoneTag := snoop.io.cand(w).bits.uop.ldq_idx }
+        .elsewhen (ldStagedCand(w))         { ldLcamDoneTag := snoop.io.cand(w).bits.uop.ldq_idx }
     }
   }
 
@@ -2303,10 +2403,7 @@ class VecLsu(
              snoop.io.cand(w).bits.is_unit_stride) ||
            stUsP1Bits.stq_idx === snoop.io.cand(w).bits.uop.stq_idx,
       "VecLsu: an LCAM presentation named a DIFFERENT store than the one currently staged -- the duty and the staged range have diverged")
-    assert(!(snoop.io.cand(w).fire && !snoop.io.cand(w).bits.is_store &&
-             snoop.io.cand(w).bits.is_unit_stride) ||
-           ldUsStagedBits.ldq_idx === snoop.io.cand(w).bits.uop.ldq_idx,
-      "VecLsu: an LCAM presentation named a DIFFERENT load than the one currently staged -- the duty and the staged range have diverged")
+    // (load side: a replayed beat of a popped load legitimately presents again, see the candidate)
   }
 
   // Pass 1 must not end still owing, unless nothing was active. An all-skip
@@ -2358,7 +2455,33 @@ class VecLsu(
     hold.io.ld_ctx(w).bits.is_unit_stride   := ls.bits.is_unit_stride
   }
   hold.io.known_overlap := fwd.io.known_overlap
+  // A tier-1 summary match whose store has no tier-2 row yet (its data is not filled at the search) is still an
+  // overlap the load must wait out: without it only the presenting beat is killed and the load's other beats read
+  // the D$ ahead of the store. Offer it as a predicted overlap on the youngest matching older vector store.
   hold.io.pred_overlap  := vec.pred_overlap
+  for (w <- 0 until lsuWidth) {
+    // Only a tier-1 row with NO tier-2 candidate: a tier-2 hit is forwarded/held by VecStoreForward's own path.
+    val t1m   = snoop.io.vst_addr_match(w) & ~VecInit(snoop.io.snoop_cand(w).map(_.valid)).asUInt
+    val headReal = GetRealLSQIdx(vec.stq_head)
+    val headWrap = vec.stq_head(stqAddrSz)
+    var bestDist: UInt = 0.U((stqAddrSz + 1).W)
+    var bestIdx:  UInt = 0.U((stqAddrSz + 1).W)
+    var bestV:    Bool = false.B
+    for (r <- 0 until numStqEntries) {
+      val dist = (r.U(stqAddrSz.W) -& headReal)(stqAddrSz - 1, 0)  // modular distance from the head
+      val full = Cat(headWrap ^ (r.U(stqAddrSz.W) < headReal), r.U(stqAddrSz.W))
+      val take = t1m(r) && (!bestV || dist > bestDist)
+      bestDist = Mux(take, dist, bestDist)
+      bestIdx  = Mux(take, full, bestIdx)
+      bestV    = bestV || t1m(r)
+    }
+    when (!vec.pred_overlap(w).valid && bestV && vec.ld_search(w).valid && vec.ld_search(w).bits.is_vec) {
+      hold.io.pred_overlap(w).valid                := true.B
+      hold.io.pred_overlap(w).bits.stq_idx         := bestIdx
+      // Not forwardable (no tier-2 row): present as a non-US pair so the hold admits it.
+      hold.io.pred_overlap(w).bits.is_unit_stride  := false.B
+    }
+  }
   hold.io.st_drained    := stDrained
   hold.io.ldq_valid     := vec.ldq_valid
   hold.io.ldq_alloc     := vec.ld_alloc
@@ -2482,6 +2605,8 @@ class VecLsu(
   val stPassDoneSsi = stGroupSafeSsi && !ssiPass1IsShared
   val stPassDoneShared = dgenLastSsiPush && dgenReqIsShared
   vec.st_pass_done.valid := stPassDoneUs || stPassDoneSsi || stPassDoneShared
+  //@req-spec-lsu.j20
+  vec.st_data_done := dgen.io.done
   vec.st_pass_done.bits := Mux(stPassDoneShared, dgen.io.ssi_data_enq.bits.data.stq_idx,
     Mux(stPassDoneUs, stUsP1Bits.stq_idx, ssiPass1StqIdx))
 
@@ -2492,9 +2617,24 @@ class VecLsu(
     val entry = st_SSI_ADDR_Q.io.rd(i).resp.data.asTypeOf(new VecElemAccess)
     stSsiPass2Done(i) := stSsiDoPass2Prev && st_beat.io.ssi_pop(i) && entry.last
   }
-  vec.st_drain_done.valid := stUsPass2Done || stSsiPass2Done.reduce(_ || _)
-  vec.st_drain_done.bits  := Mux(stUsPass2Done, stUsP2Bits.stq_idx,
+  //@req-spec-lsu.j22
+  // The write pass is DONE when its last beat is FIRED, but the store is not drained until every one of its beats has been
+  // acknowledged: a nacked or killed beat is replayed from its tag, and until then the line still holds the OLD data. Freeing
+  // the STQ row (and releasing an order hold on it) at the last fire let a younger load read the stale line. Remember the
+  // row and complete it only once no store tag of that row is busy.
+  val stDrainPend = RegInit(VecInit(Seq.fill(numStqEntries)(false.B)))
+  val stPassPopValid = stUsPass2Done || stSsiPass2Done.reduce(_ || _)
+  val stPassPopIdx   = Mux(stUsPass2Done, stUsP2Bits.stq_idx,
     PriorityMux(stSsiPass2Done, (0 until lsuWidth).map(i => st_SSI_ADDR_Q.io.rd(i).resp.data.asTypeOf(new VecElemAccess).uop.stq_idx)))
+  val stRowBusy = VecInit((0 until numStqEntries).map { r =>
+    (0 until nLdTags).map(t => stTagBusy(t) && GetRealLSQIdx(stTagTable(t).uop.stq_idx) === r.U).reduce(_ || _)
+  })
+  val stRowReady = VecInit((0 until numStqEntries).map(r => stDrainPend(r) && !stRowBusy(r)))
+  val stRowDoneIdx = PriorityEncoder(stRowReady)
+  vec.st_drain_done.valid := stRowReady.asUInt.orR
+  vec.st_drain_done.bits  := stRowDoneIdx
+  when (stRowReady.asUInt.orR) { stDrainPend(stRowDoneIdx) := false.B }
+  when (stPassPopValid) { stDrainPend(GetRealLSQIdx(stPassPopIdx)) := true.B }
 
   // ---- exception, from the translate responses ----
   class XcptShadow extends BoomBundle {

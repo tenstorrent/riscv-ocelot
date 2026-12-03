@@ -1136,6 +1136,109 @@ reqs:
 
   # --- f: fences and the fencei_rdy extension ----------------------------------
 
+  - id: spec-memord.e6
+    kind: function
+    statement: >
+      A vector LCAM search kill must be taken on the presenting beat's own s1.
+    source:
+      file: docs_caracal/src/loadstore.rst
+      anchor: vec-order-gate
+      heading: "Vector Load Ordering Gate and Late Kill"
+      quote: >
+        The ordering kill lands one cycle late, on the presenting beat and on every beat of the same load that
+        fired that cycle.
+
+  - id: spec-memord.e7
+    kind: function
+    statement: >
+      A replayed vector load beat must present its whole range again.
+    source:
+      file: docs_caracal/src/loadstore.rst
+      anchor: vec-order-gate
+      heading: "Vector Load Ordering Gate and Late Kill"
+      quote: >
+        A killed or nacked beat is replayed and presents its whole range again.
+
+  - id: spec-memord.e8
+    kind: function
+    statement: >
+      Only the staged load's presentation discharges its LCAM duty.
+    source:
+      file: docs_caracal/src/loadstore.rst
+      anchor: vec-order-gate
+      heading: "Vector Load Ordering Gate and Late Kill"
+      quote: >
+        A killed or nacked beat is replayed and presents its whole range again.
+
+  - id: spec-memord.e9
+    kind: function
+    statement: >
+      A vector load's range footprint must be matched by dword range.
+    source:
+      file: docs_caracal/src/loadstore.rst
+      anchor: vec-order-gate
+      heading: "Vector Load Ordering Gate and Late Kill"
+      quote: >
+        an older-store search that overlaps it sets the load's ``order_fail``
+
+  - id: spec-memord.e10
+    kind: function
+    statement: >
+      A multi-beat vector load must have every beat fired in the presenting cycle killed.
+    source:
+      file: docs_caracal/src/loadstore.rst
+      anchor: vec-order-gate
+      heading: "Vector Load Ordering Gate and Late Kill"
+      quote: >
+        The ordering kill lands one cycle late, on the presenting beat and on every beat of the same load that
+        fired that cycle.
+
+  - id: spec-memord.e11
+    kind: function
+    statement: >
+      A vector load that has presented a range must be visible to an older-store search.
+    source:
+      file: docs_caracal/src/loadstore.rst
+      anchor: vec-order-gate
+      heading: "Vector Load Ordering Gate and Late Kill"
+      quote: >
+        an older-store search that overlaps it sets the load's ``order_fail``
+
+  - id: spec-memord.e12
+    kind: function
+    statement: >
+      A vector load's footprint must be initialised at its own dispatch slot.
+    source:
+      file: docs_caracal/src/loadstore.rst
+      anchor: vec-order-gate
+      heading: "Vector Load Ordering Gate and Late Kill"
+      quote: >
+        A vector load's range footprint is initialised at its own dispatch slot
+
+  - id: spec-memord.e13
+    kind: function
+    statement: >
+      A held load's parked beats must not occupy the replay pick.
+    source:
+      file: docs_caracal/src/loadstore.rst
+      anchor: vec-order-gate
+      heading: "Vector Load Ordering Gate and Late Kill"
+      quote: >
+        A parked beat of a held load never occupies the replay pick
+        ahead of an older load's replayed beat
+
+  - id: spec-memord.e14
+    kind: function
+    statement: >
+      A vector load must be neither admitted nor granted while an older vector store has not presented.
+    source:
+      file: docs_caracal/src/loadstore.rst
+      anchor: vec-order-gate
+      heading: "Vector Load Ordering Gate and Late Kill"
+      quote: >
+        A vector load is neither admitted nor granted the D$ while an older vector
+          store in the STQ has not yet presented its range
+
   - id: spec-memord.f1
     kind: function
     statement: >

@@ -431,7 +431,7 @@ class VecPipeline(val numIntWakeupPorts: Int, val numFpWakeupPorts: Int)
   for (q <- vecQueues) {
     //@req-spec-issue.f8
     //@req-spec-issue.f9
-    q.io.int_wakeup_ports := io.int_wakeups
+    q.io.int_wakeup_ports := (if (q eq iq_v_alu) io.int_wakeups_alu else io.int_wakeups)
     q.io.brupdate         := io.brupdate
     q.io.flush_pipeline    := io.rob_flush_kill
     //@req-spec-issue.f10

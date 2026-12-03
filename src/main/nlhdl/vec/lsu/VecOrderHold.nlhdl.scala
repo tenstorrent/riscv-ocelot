@@ -464,3 +464,8 @@ Phase R should check from the other side:
     is deliberate: `order_fail` must never be gated, delayed or suppressed by a
     hold.
 <|end_dependencies|>
+
+<|begin_delta|>
+DELTA (spec-memord.e14): the two "admitted a known/predicted US/US pair" assertions are checked only when
+`forwardingEnabled` (vector beat forwarding); with forwarding off every US/US pair is held.
+<|end_delta|>

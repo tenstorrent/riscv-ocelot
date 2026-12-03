@@ -1753,6 +1753,80 @@ reqs:
       free because each Src-Request lane owns its own read port under the static partition,
       which is the same property that guarantees the host never stalls on a VRF port.
 
+  - id: spec-cii.f47
+    kind: timing
+    statement: >
+      The host must delay the ALU fast wakeups it presents to IQ_V_ALU by one cycle.
+    source:
+      file: docs_caracal/src/cii.rst
+      anchor: cii-operands
+      heading: "Register operand delivery (VRF read ports)"
+      quote: >
+        the host
+        delays the ALU fast wakeups it presents to ``IQ_V_ALU`` by one cycle
+    notes: >
+      Reason: ALU fast wakeup fires at issue but the IRF write lands three cycles later; the CII reads the IRF at grant with no bypass.
+
+  - id: spec-cii.f48
+    kind: timing
+    statement: >
+      The host must delay the FPU fast wakeups it presents to IQ_V_ALU by two cycles.
+    source:
+      file: docs_caracal/src/cii.rst
+      anchor: cii-operands
+      heading: "Register operand delivery (VRF read ports)"
+      quote: >
+        delays the FPU fast wakeups by two
+        cycles
+
+  - id: spec-cii.f49
+    kind: interface
+    statement: >
+      The host must present the delayed FPU fast wakeups to IQ_V_ALU as non-bypassable.
+    source:
+      file: docs_caracal/src/cii.rst
+      anchor: cii-operands
+      heading: "Register operand delivery (VRF read ports)"
+      quote: >
+        presents them non-bypassable
+
+  - id: spec-cii.f50
+    kind: function
+    statement: >
+      The host must drop a delayed scalar wakeup whose producer is killed by a branch or flush while the wakeup is delayed.
+    source:
+      file: docs_caracal/src/cii.rst
+      anchor: cii-operands
+      heading: "Register operand delivery (VRF read ports)"
+      quote: >
+        A delayed wakeup is dropped if its producer is killed by a
+        branch or flush while it is delayed
+
+  - id: spec-cii.f51
+    kind: function
+    statement: >
+      The host must drop a delayed ALU wakeup whose producer the issue arbiter squashes.
+    source:
+      file: docs_caracal/src/cii.rst
+      anchor: cii-operands
+      heading: "Register operand delivery (VRF read ports)"
+      quote: >
+        a delayed ALU wakeup is also dropped if the issue arbiter squashes its producer
+
+  - id: spec-cii.f52
+    kind: function
+    statement: >
+      Each delayed ALU wakeup must be dropped by the conditions of its own ALU unit only, never another unit's.
+    source:
+      file: docs_caracal/src/cii.rst
+      anchor: cii-operands
+      heading: "Register operand delivery (VRF read ports)"
+      quote: >
+        The drop
+        conditions of a delayed ALU wakeup are those of its own ALU unit, never those of another ALU unit.
+    notes: >
+      core.scala gates on alu_exe_units(k).io_squash_iss and io_child_rebusy of the producing unit (was an OR over all ALUs).
+
   # --- g: result writeback and completion -------------------------------------
 
   - id: spec-cii.g1
@@ -2336,6 +2410,81 @@ reqs:
         Improvements from the previous generation include a data transpose unit
         to support segmented LS.
 
+  - id: spec-cii.h27
+    kind: interface
+    statement: >
+      The VPU wrapper must map staging port 1 to vd, port 2 to vs2 and port 0 to vs1 for the vfmadd, vfmsub, vfnmadd, vfnmsub, vmadd and vnmsub families.
+    source:
+      file: docs_caracal/src/cii.rst
+      anchor: cii-vpu-side
+      heading: "The VPU (coprocessor) side"
+      quote: >
+        the wrapper maps staging port 1 to ``vd``, port 2 to ``vs2`` and port 0 to
+        ``vs1``
+    notes: >
+      Port 2 already carries vs2 (p2_is_rs2); funct6 1010xx on OPFVV/OPFVF and 101001/101011 on OPMVV/OPMVX select the family. Before the fix these computed vs1*vs2+vs2.
+
+  - id: spec-cii.h28
+    kind: function
+    statement: >
+      The VPU must support vfdiv at SEW = 64.
+    source:
+      file: docs_caracal/src/cii.rst
+      anchor: cii-vpu-side
+      heading: "The VPU (coprocessor) side"
+      quote: >
+        The VPU supports ``vfdiv`` and ``vfsqrt`` at SEW = 64
+
+  - id: spec-cii.h29
+    kind: function
+    statement: >
+      The VPU must support vfsqrt at SEW = 64.
+    source:
+      file: docs_caracal/src/cii.rst
+      anchor: cii-vpu-side
+      heading: "The VPU (coprocessor) side"
+      quote: >
+        The VPU supports ``vfdiv`` and ``vfsqrt`` at SEW = 64
+
+  - id: spec-cii.h30
+    kind: function
+    statement: >
+      The VPU must not complete an FP square root through the integer-divider acknowledge.
+    source:
+      file: docs_caracal/src/cii.rst
+      anchor: cii-vpu-side
+      heading: "The VPU (coprocessor) side"
+      quote: >
+        an FP square root never completes through the integer-divider acknowledge
+
+  - id: spec-cii.h31
+    kind: function
+    statement: >
+      The VPU must treat the tail of a mask-producing instruction as tail-agnostic regardless of vta.
+    source:
+      file: docs_caracal/src/cii.rst
+      anchor: cii-vpu-side
+      heading: "The VPU (coprocessor) side"
+      quote: >
+        are always
+        treated as tail-agnostic, whatever ``vta`` holds (RVV 1.0, section 3.4.3)
+    notes: >
+      Citation UNVERIFIED in-repo: RVV 1.0 section 3.4.3 (vta/vma) is cited from the ratified spec; no copy of the RVV spec exists in this repo to quote from. Mask-producing: compares, vmadc/vmsbc, mask logicals; tail = bits at and above vl. The cosim bridge (sims/cosim bridge.cc tailInfo) masks those bits on both sides, an accepted deviation of the checker only. Not covered by the bridge: vmsbf/vmsof/vmsif and viota (see open_questions).
+
+  - id: spec-cii.h32
+    kind: function
+    statement: >
+      The wrapper must present the old destination vd on staging port 1 for vfadd/vfsub/vfrsub.
+    source:
+      file: docs_caracal/src/cii.rst
+      anchor: cii-vpu-side
+      heading: "The VPU (coprocessor) side"
+      quote: >
+        the wrapper presents
+        the old destination ``vd`` on staging port 1, so the masked-off and tail-undisturbed merge keeps ``vd``.
+    notes: >
+      p1_is_vd in tt_vpu_cii_wrapper_pipelined_top.sv covers fp_madd (h27) and fp_addsub.
+
   # --- i: segmented load/store — the CII half ---------------------------------
 
   - id: spec-cii.i1
@@ -2681,7 +2830,8 @@ coverage:
            spec-cii.f13, spec-cii.f14, spec-cii.f15, spec-cii.f16, spec-cii.f17,
            spec-cii.f18, spec-cii.f19, spec-cii.f20, spec-cii.f21, spec-cii.f22,
            spec-cii.f23, spec-cii.f24, spec-cii.f25, spec-cii.f26, spec-cii.f27,
-           spec-cii.f29, spec-cii.f30, spec-cii.f44, spec-cii.f45, spec-cii.f46]
+           spec-cii.f29, spec-cii.f30, spec-cii.f44, spec-cii.f45, spec-cii.f46,
+           spec-cii.f47, spec-cii.f48, spec-cii.f49, spec-cii.f50, spec-cii.f51, spec-cii.f52]
 
   - file: docs_caracal/src/cii.rst
     heading: "Result writeback and completion (VRF write port + group-done)"
@@ -2696,7 +2846,8 @@ coverage:
     reqs: [spec-cii.h1, spec-cii.h2, spec-cii.h4, spec-cii.h5, spec-cii.h6,
            spec-cii.h7, spec-cii.h8, spec-cii.h9, spec-cii.h10, spec-cii.h11, spec-cii.h14, spec-cii.h15, spec-cii.h16, spec-cii.h17,
            spec-cii.h18, spec-cii.h19, spec-cii.h20, spec-cii.h21, spec-cii.h22,
-           spec-cii.h23, spec-cii.h24]
+           spec-cii.h23, spec-cii.h24, spec-cii.h27, spec-cii.h28, spec-cii.h29,
+           spec-cii.h30, spec-cii.h31, spec-cii.h32]
 
   - file: docs_caracal/src/cii.rst
     heading: "Segmented load/store"
@@ -2760,6 +2911,48 @@ coverage:
     heading: "Segmented Store"
     anchor: midcore-segmented-store
     reqs: [spec-cii.i8, spec-cii.i9, spec-cii.i10, spec-cii.i11, spec-cii.i12]
+
+open_questions:
+  # PENDING (c) -> spec-lsu.b20 (converted to a requirement).
+  # Remaining PENDING placeholders: no spec text yet, so no requirement ids are issued.
+  - question: >
+      PENDING (a): back-to-back vector store then vector load to the same address must observe the
+      store (memord family). Design attempted and reverted (did not converge; diffs in
+      .claude_scratch/rf/lsu_exp/lsu_experiment{,2}.diff): D1 vector LCAM kill taken one cycle late
+      and on every same-load beat; D2 replayed unit-stride load beat re-presents its whole range,
+      only the staged load discharges the duty; D3 vector range searches match scalar entries by
+      dword range, no byte-mask veto; D4 vector loads visible to the store search (ldq_vec_rng_v),
+      a match always order-fails them; D5 committed store's pass-1 done latch and VecDgen data read
+      survive a flush, pass 2 never carries the duty; D6 ROB PNR falls back to head in rollback.
+      Findings: the ordering kill must be one cycle late and cover all same-load beats; beats of a
+      load issue in different cycles, so a hold on a tier-1 match is needed (VecOrderHold admits only
+      tier-2 hits); replays must re-present; scalar compares only cover the first dword; a vector
+      load order-fail needs the ROB PNR fallback; the us5_vleff st_US_DATA_Q enq-outside-region
+      assertion appeared together with release_tail and these changes.
+    source:
+      file: docs_caracal/src/loadstore.rst
+      anchor: order-fail-replay
+      heading: "Ordering-Violation Replay"
+  - question: >
+      PENDING (b): a masked op reading v0 immediately after a mask-producing compare must see
+      the compare result (v0 RAW through the VRF / wrapper forwarding).
+    source:
+      file: docs_caracal/src/cii.rst
+      anchor: cii-operands
+      heading: "Register operand delivery (VRF read ports)"
+  - question: >
+      PENDING (d): somier hang, root cause not yet known.
+    source:
+      file: docs_caracal/src/cii.rst
+      anchor: cii
+      heading: "Vector Arithmetic and the CII Coprocessor"
+  - question: >
+      Mask-producing ops vmsbf/vmsof/vmsif and viota are not covered by the cosim bridge
+      tailInfo mask-destination rule (only funct6 0x18-0x1f and OPI vmadc/vmsbc are).
+    source:
+      file: docs_caracal/src/cii.rst
+      anchor: cii-vpu-side
+      heading: "The VPU (coprocessor) side"
 
 retired:
   - id: spec-cii.e5
@@ -2890,3 +3083,9 @@ retired:
 #
 # execution.rst §"Channel overview" and §"What the host provides" now cross-reference cii.rst
 # for side-table membership and Source-Data ordering rather than restating either.
+
+# Accepted test-infra deviation (not RTL, not a requirement): particlefilter_bare.elf is a patched
+# binary. The original is kept at .claude_scratch/rf/particlefilter_bare.elf.orig (repo root). The
+# patch adds an extra PT_LOAD holding a stub at 0x80013000 that executes fscsr and zeroes the
+# register file before entering the original entry point (the same uninitialised GPR/fcsr class as
+# the *_bare crt.S fix). It changes no RTL behaviour and only the startup state of the test.

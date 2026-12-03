@@ -83,6 +83,9 @@ class VecCrossLsuSnoopIO(val searchPorts: Int)(implicit p: Parameters) extends B
 
   val snoop_cand     = Output(Vec(lsuWidth, Vec(numStqEntries, Valid(new VecSnoopHit))))
   val vst_addr_match = Output(Vec(lsuWidth, UInt(numStqEntries.W)))
+  //@req-spec-memord.e14
+  // Per STQ row: the store has presented its (first) range/element search, so a later load search sees it in tier 1.
+  val t1_presented   = Output(UInt(numStqEntries.W))
 
   val stq_alloc      = Input(Vec(coreWidth, Valid(UInt((1 + stqAddrSz).W))))
 
@@ -117,6 +120,7 @@ class VecCrossLsuSnoop(val searchPorts: Int = 1, val ssiSnoopWindow: Int = 16)(i
 
   //@req-spec-memord.a26
   val t1 = RegInit(VecInit(Seq.fill(numStqEntries)(0.U.asTypeOf(new VecCrossLsuSnoopTier1Row))))
+  io.t1_presented := VecInit(t1.map(_.valid)).asUInt
 
   //@req-spec-memord.a27
   val tier2Us = RegInit(VecInit(Seq.fill(usQueueEntries)(0.U.asTypeOf(new VecCrossLsuSnoopTier2UsRow))))
@@ -277,8 +281,8 @@ class VecCrossLsuSnoop(val searchPorts: Int = 1, val ssiSnoopWindow: Int = 16)(i
     //@req-spec-memord.a19
     val t1Hit = Wire(Vec(numStqEntries, Bool()))
     for (i <- 0 until numStqEntries) {
-      t1Hit(i) := ls.valid && t1(i).valid && io.stq_vec_valid(i) && ls.bits.stq_age_mask(i) &&
-        rangesOverlap(lsLo, lsHi, t1(i).lo, t1(i).hi)
+      val t1Seen = t1(i).valid && rangesOverlap(lsLo, lsHi, t1(i).lo, t1(i).hi)
+      t1Hit(i) := ls.valid && io.stq_vec_valid(i) && ls.bits.stq_age_mask(i) && t1Seen
     }
     io.vst_addr_match(w) := t1Hit.asUInt
 

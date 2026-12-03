@@ -607,8 +607,25 @@ from Tenstorrent Inc.
   `enableFastLoadUse` false nothing is appended and the bus is `int_wakeups`
   exactly.
 
-  `fp_wakeups := fp_pipeline.io.wakeups` is a pure tap of the existing FP wakeup
-  vector, no `RegNext`, no added port in `fp-pipeline.scala`: without it there is
+  //@req-spec-cii.f47
+  //@req-spec-cii.f50
+  //@req-spec-cii.f51
+  //@req-spec-cii.f52
+  The ALU entries of `int_wakeups` are likewise delayed one cycle (killed by
+  branch/flush and by an arbiter squash or child-rebusy of that SAME ALU unit's
+  producer, never another unit's): the ALU fast wakeup fires
+  at issue and the IRF write lands three cycles later, one cycle past what the CII
+  s1 snoop covers for a grant right after the wakeup.
+
+  //@req-spec-cii.f48
+  //@req-spec-cii.f49
+  //@req-spec-cii.f50
+  `fp_wakeups` is `fp_pipeline.io.wakeups` with the FPU ports (the first
+  `exe_units.length` entries, whose wakeup is FAST/bypassable and leads the FRF
+  write) delayed two cycles by `RegNext` (branch-mask updated, killed by
+  branch/flush) and presented non-bypassable: the CII FP read has no bypass and
+  read a stale preg. LSU and vec-writeback ports pass through unchanged. No added
+  port in `fp-pipeline.scala`: without it there is
   no FP readiness path at all and a `.vf` op can never become ready (A29). The FP
   read seam is `fp_pipeline.io.vec_frf_read_req` / `vec_frf_read_rsp`.
 

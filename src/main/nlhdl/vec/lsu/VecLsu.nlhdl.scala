@@ -2447,3 +2447,16 @@ the subtree, and what each owes this seam:
   VecIssueUnit (`iq_v_load`, `iq_v_store`) — grants `iss_ld`/`iss_st`. It receives
     NOTHING back from this module: no ready, no credit, no busy.
 <|end_dependencies|>
+
+<|begin_delta|>
+DELTA (spec-memord.e6-e14, spec-lsu.j17-j21, i3):
+- ordering gate: `vecLdStGate(ldq)` = an older vector STQ row (age by the load's next_stq_idx) that is valid and not
+  `snoop.t1_presented`; it is OR-ed into the arbiter's `hold_ldq` and the replay-held mask, and `ldPresent`
+  (load ADMISSION) requires `!ldWinnerOrdGate`.
+- replay pick skips beats whose load is held and beats still backing off (`ldRpyWait`, 6 cycles after an s1 kill).
+- tier-1 match with no tier-2 candidate is offered to the hold as a predicted, non-US overlap.
+- LCAM duty latches (`stLcamDone*`, `ldLcamDone*`) are cleared when their index is re-allocated and, on a flush, only
+  kept for a committed store they still name.
+- `ldUsCursor` is zeroed together with the drain-pointer rewind of a queue squash.
+- `st_data_done` is driven from `dgen.io.done`.
+<|end_delta|>

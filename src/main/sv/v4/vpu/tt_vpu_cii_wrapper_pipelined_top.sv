@@ -553,12 +553,12 @@ module tt_vpu_cii_wrapper_top
     //@req-spec-srcreuse.g9
     dec_ctl.dst_nm     = (SRC_REUSE && whole_reg_move) ? whole_nr :
                          dec_uop.scalar_dest ? 5'd1 :
-                         (dec_uop.wdeop ? (lmul_beats << 1) : lmul_beats);
+                         (dec_uop.wdeop ? (d_op.instr.vtype.vlmul[2] ? 5'd1 : (lmul_beats << 1)) : lmul_beats);  // fractional LMUL widens to EMUL<=1 register
 
     // members to fetch for the current source (scalar is a single beat).
     dec_ctl.vs1_beats  = scalar_src ? 5'd1              : lmul_beats;  // VS1 / scalar
     dec_ctl.vs2_beats  = (SRC_REUSE && whole_reg_move) ? whole_nr :
-                         vs2_wide   ? (lmul_beats << 1) : lmul_beats;  // VS2
+                         vs2_wide   ? (d_op.instr.vtype.vlmul[2] ? 5'd1 : (lmul_beats << 1)) : lmul_beats;  // VS2
     dec_ctl.vs3_beats  = dec_ctl.dst_nm;                               // VS3 = dest group
 
     sg_f6     = d_op.instr.insn[31:26];
@@ -932,7 +932,29 @@ module tt_vpu_cii_wrapper_top
   // is why axpy's vfmacc.vv passes and hides the family.
   wire       p2_is_rs2  = id_vpu_uop_packet.rf_rd_p2_is_rs2;
   wire [4:0] rd_mem_p0 = id_vpu_uop_packet.rf_addrp0 - cur_insn[19:15]; // VS1 base
-  wire [4:0] rd_mem_p1 = id_vpu_uop_packet.rf_addrp1 - cur_insn[24:20]; // VS2 base
+  // vfmadd/vfmsub/vfnmadd/vfnmsub (OPFVV/OPFVF, funct6 1010xx) and vmadd/vnmsub
+  // (OPMVV/OPMVX, funct6 101001/101011) compute vd*vs1 (+/-) vs2. The datapath is
+  // a*b+c with a=port0 (vs1), b=port1, c=port2; port 2 already carries vs2
+  // (p2_is_rs2), so port 1 must carry the OLD DESTINATION (vd), not vs2. Without
+  // this they computed vs1*vs2 (+/-) vs2 (lavaMD `vfmadd.vv v24,v26,v20`).
+  //@req-spec-cii.h27
+  wire       fp_madd   = (cur_insn[6:0] == 7'b1010111) &&
+                         (((cur_insn[14:12] == 3'b001 || cur_insn[14:12] == 3'b101) &&
+                           (cur_insn[31:28] == 4'b1010)) ||
+                          ((cur_insn[14:12] == 3'b010 || cur_insn[14:12] == 3'b110) &&
+                           (cur_insn[31:26] == 6'b101001 || cur_insn[31:26] == 6'b101011)));
+  // vfadd/vfsub/vfrsub (OPFVV/OPFVF funct6 000000/000010/100111) never use port 1 (the FMA
+  // forces b=1.0) but tt_vec_top merges masked-off / tail-undisturbed elements from the
+  // port-1 data when p2_is_rs2 (rddst_data_1a = src2). Feed the OLD DESTINATION on port 1
+  // so the merge keeps vd, not vs2 (swaptions `vfsub.vv v31,v9,v31,v0.t`).
+  wire       fp_addsub = (cur_insn[6:0] == 7'b1010111) &&
+                         (cur_insn[14:12] == 3'b001 || cur_insn[14:12] == 3'b101) &&
+                         (cur_insn[31:26] == 6'b000000 || cur_insn[31:26] == 6'b000010 ||
+                          cur_insn[31:26] == 6'b100111);
+  //@req-spec-cii.h32
+  wire       p1_is_vd  = fp_madd || fp_addsub;
+  wire [4:0] rd_mem_p1 = p1_is_vd ? (id_vpu_uop_packet.rf_addrp2 - cur_insn[11:7])  // VD base
+                                 : (id_vpu_uop_packet.rf_addrp1 - cur_insn[24:20]); // VS2 base
   // Same mux as reg_p2, and therefore the same base field: rs2 when port 2 is
   // reading rs2, vd otherwise.
   wire [4:0] rd_mem_p2 = p2_is_rs2 ? (id_vpu_uop_packet.rf_addrp1 - cur_insn[24:20])
@@ -943,7 +965,8 @@ module tt_vpu_cii_wrapper_top
   // looking at. (drain_fire implies ex_offer, so the accept cycle still
   // reads the staging set that is being copied into ex_* on this same edge.)
   assign stg_rd_p0      = ex_offer ? stg_p0[rd_mem_p0[CII_MEMBER_W-1:0]] : ex_p0[rd_mem_p0[CII_MEMBER_W-1:0]];
-  assign stg_rd_p1      = ex_offer ? stg_p1[rd_mem_p1[CII_MEMBER_W-1:0]] : ex_p1[rd_mem_p1[CII_MEMBER_W-1:0]];
+  assign stg_rd_p1      = p1_is_vd ? (ex_offer ? stg_p2[rd_mem_p1[CII_MEMBER_W-1:0]] : ex_p2[rd_mem_p1[CII_MEMBER_W-1:0]])
+                                  : (ex_offer ? stg_p1[rd_mem_p1[CII_MEMBER_W-1:0]] : ex_p1[rd_mem_p1[CII_MEMBER_W-1:0]]);
   // ...and the staging SET follows the mux too: rs2 lives in the VS2 set (lane 1),
   // which is already fetched, so this needs no extra source request.
   assign stg_rd_p2      = p2_is_rs2
@@ -1085,7 +1108,7 @@ module tt_vpu_cii_wrapper_top
     assign rd_v3v2 = ex_offer ? n_ctl.vs3_from_vs2 : x_ctl.vs3_from_vs2;
 
     assign rd_row0 = id_vpu_uop_packet.rf_addrp0[4:0];
-    assign rd_row1 = id_vpu_uop_packet.rf_addrp1[4:0];
+    assign rd_row1 = p1_is_vd ? id_vpu_uop_packet.rf_addrp2[4:0] : id_vpu_uop_packet.rf_addrp1[4:0];
     assign rd_row2 = p2_is_rs2 ? id_vpu_uop_packet.rf_addrp1[4:0] :
                      rd_v3v2   ? (rd_mem_p2 + cur_insn[24:20])   :
                                  id_vpu_uop_packet.rf_addrp2[4:0];
@@ -1110,7 +1133,7 @@ module tt_vpu_cii_wrapper_top
     //@req-spec-srcreuse.f12
     //@req-spec-srcreuse.a10
     assign vrf_p0_rddata = rd_h0 ? (fwd_hit[0] ? fwd_d[0] : cvrf[rd_row0]) : stg_rd_p0;
-    assign vrf_p1_rddata = rd_h1 ? (fwd_hit[1] ? fwd_d[1] : cvrf[rd_row1]) : stg_rd_p1;
+    assign vrf_p1_rddata = (p1_is_vd ? rd_h2 : rd_h1) ? (fwd_hit[1] ? fwd_d[1] : cvrf[rd_row1]) : stg_rd_p1;
     assign vrf_p2_rddata = ((p2_is_rs2 || rd_v3v2) ? rd_h1 : rd_h2) ?
                            (fwd_hit[2] ? fwd_d[2] : cvrf[rd_row2]) : stg_rd_p2;
 

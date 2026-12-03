@@ -403,6 +403,8 @@ class VecPipelineIO(val numIntWakeupPorts: Int, val numFpWakeupPorts: Int)
   val int_rf_read_req  = Vec(5, Decoupled(UInt(ipregSz.W)))
   val int_rf_read_rsp  = Input(Vec(5, UInt(xLen.W)))
   val int_wakeups      = Input(Vec(numIntWakeupPorts, Valid(new Wakeup)))
+  // Same bus with the ALU fast wakeups delayed one cycle; reaches ONLY iq_v_alu (the CII reads the IRF at grant with no bypass).
+  val int_wakeups_alu  = Input(Vec(numIntWakeupPorts, Valid(new Wakeup)))
   val int_child_rebusys = Input(UInt(aluWidth.W))
   val int_squash_grant  = Input(Bool())
   val fp_wakeups       = Input(Vec(numFpWakeupPorts,  Valid(new Wakeup)))

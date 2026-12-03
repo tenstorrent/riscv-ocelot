@@ -248,6 +248,7 @@ class VecLsuCoreIO(implicit p: Parameters) extends BoomBundle()(p)
   val replay         = Input(Vec(lsuWidth, Valid(UInt((1+ldqAddrSz).W))))
   val ld_group_done  = Input(Valid(UInt((1+ldqAddrSz).W)))
   val st_pass_done   = Input(Valid(UInt((1+stqAddrSz).W)))
+  val st_data_done   = Input(Valid(UInt((1+stqAddrSz).W)))
   val st_drain_done  = Input(Valid(UInt((1+stqAddrSz).W)))
   val group_safe     = Input(Valid(new VecGroupSafeEvent))
 }
@@ -678,7 +679,13 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
       val idx = GetRealLSQIdx(io.core.lsu_vec.get.st_pass_done.bits)
       stq_addr(idx).valid      := true.B
       stq_addr_is_virtual(idx) := false.B
-      stq_data(idx).valid      := true.B
+    }
+    //@req-spec-lsu.j20
+    // A vector store's STQ data bit means its data half has been CAPTURED into st_*_DATA_Q, not that pass 1 finished: the
+    // ROB busy clear (and so commit) waits on it, so a COMMITTED vector store never has its DGEN still in flight -- a
+    // pipeline flush (order-fail refetch) kills in-flight DGEN, which would strand a committed store with no data.
+    when (io.core.lsu_vec.get.st_data_done.valid) {
+      stq_data(GetRealLSQIdx(io.core.lsu_vec.get.st_data_done.bits)).valid := true.B
     }
   }
 
@@ -1033,6 +1040,23 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
 
   val s0_executing_loads = WireInit(VecInit((0 until numLdqEntries).map(x=>false.B)))
   val s0_kills = Wire(Vec(lsuWidth, Bool()))
+  //@req-spec-memord.e10
+  //@req-spec-memord.e6
+  // A vector LCAM search is presented in the SAME cycle as its beat's dmem request (s0), while the
+  // BOOM ordering kills below land on the request of the PREVIOUS cycle (s1). For a vector searcher
+  // the kill is therefore taken one cycle late: remember it and assert s1_kill next cycle, on
+  // this beat's own s1 (the previous-cycle form killed the wrong beat, or nothing for a single beat).
+  val vecBeatDc  = widthMap(w => if (usingRVV) (io.core.lsu_vec.get.vec_fire(w).valid && io.core.lsu_vec.get.vec_fire(w).bits.uses_dcache) else false.B)
+  val lcamIsVec  = widthMap(w => if (usingRVV) io.core.lsu_vec.get.lcam(w).valid else false.B)
+  val vecKillSite = WireInit(VecInit(Seq.fill(lsuWidth)(false.B)))
+  // A multi-lane load fires several beats in one cycle but only one of them carries the LCAM duty:
+  // kill every same-load beat that fired this cycle, not just the presenting lane.
+  val vecKillNow = widthMap(v => (0 until lsuWidth).map(w =>
+    vecKillSite(w) && (if (usingRVV) {
+      val vf = io.core.lsu_vec.get.vec_fire(v)
+      vecBeatDc(v) && dmem_req_fire(v) && !s0_kills(v) &&
+        (if (v == w) true.B else (vf.bits.uop.uses_ldq && vf.bits.uop.ldq_idx === io.core.lsu_vec.get.lcam(w).bits.uop.ldq_idx))
+    } else false.B)).reduce(_ || _))
 
   for (w <- 0 until lsuWidth) {
     dmem_req(w).valid := false.B
@@ -1042,7 +1066,7 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
     dmem_req(w).bits.is_hella := false.B
 
     s0_kills(w) := false.B
-    io.dmem.s1_kill(w) := RegNext(s0_kills(w) && dmem_req_fire(w))
+    io.dmem.s1_kill(w) := RegNext(s0_kills(w) && dmem_req_fire(w)) || RegNext(vecKillNow(w), false.B)
 
     //@req-spec-lsu.a6
     //@req-spec-lsu.k5
@@ -1389,12 +1413,23 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
   //@req-spec-memord.a4
   val ldq_vec_lo = Reg(Vec(numLdqEntries, UInt((corePAddrBits-3).W)))
   val ldq_vec_hi = Reg(Vec(numLdqEntries, UInt((corePAddrBits-3).W)))
+  //@req-spec-memord.e6
+  //@req-spec-memord.e11
+  //@req-spec-memord.e12
+  // A vector load entry has presented at least one range/beat search: from then on a later
+  // older-store search that overlaps its footprint must order-fail it (the vector load never
+  // sets ldq_addr.valid / ldq_ld_byte_mask, so the scalar branch below cannot see it).
+  val ldq_vec_rng_v = RegInit(VecInit(Seq.fill(numLdqEntries)(false.B)))
   if (usingRVV) {
     for (w <- 0 until coreWidth) {
-      when (io.core.lsu_vec.get.ld_alloc(w).valid) {
-        val idx = GetRealLSQIdx(io.core.lsu_vec.get.ld_alloc(w).bits)
+      //@req-spec-memord.e12
+      // Initialise the footprint at the load's OWN dispatch slot: `ld_alloc.bits` is the NEXT-enqueue index of the
+      // current cycle while its valid is the registered dispatch, so it named the wrong LDQ row.
+      when (dis_uops(w).valid && dis_uops(w).bits.uses_ldq) {
+        val idx = GetRealLSQIdx(dis_uops(w).bits.ldq_idx)
         ldq_vec_lo(idx) := ~(0.U((corePAddrBits-3).W))
         ldq_vec_hi(idx) := 0.U
+        ldq_vec_rng_v(idx) := false.B
       }
     }
     for (w <- 0 until lsuWidth) {
@@ -1403,6 +1438,7 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
         val idx     = GetRealLSQIdx(lc.bits.uop.ldq_idx)
         val presLo  = Mux(lc.bits.is_range, lc.bits.range_lo, lc.bits.paddr(corePAddrBits-1,3))
         val presHi  = Mux(lc.bits.is_range, lc.bits.range_hi, lc.bits.paddr(corePAddrBits-1,3))
+        ldq_vec_rng_v(idx) := true.B
         ldq_vec_lo(idx) := Mux(presLo < ldq_vec_lo(idx), presLo, ldq_vec_lo(idx))
         ldq_vec_hi(idx) := Mux(presHi > ldq_vec_hi(idx), presHi, ldq_vec_hi(idx))
       }
@@ -1441,9 +1477,18 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
       val lc = io.core.lsu_vec.get.lcam(w)
       val entryLo = Mux(l_uop.is_vec.get, ldq_vec_lo(i), l_addr.bits(corePAddrBits-1,3))
       val entryHi = Mux(l_uop.is_vec.get, ldq_vec_hi(i), l_addr.bits(corePAddrBits-1,3))
-      Mux(lc.valid && lc.bits.is_range, (lc.bits.range_lo <= entryHi) && (entryLo <= lc.bits.range_hi), dword_addr_matches(w))
+      //@req-spec-memord.e9
+      //@req-spec-memord.e9
+      val lcDw = lcam_addr(w)(corePAddrBits-1,3)
+      Mux(lc.valid && lc.bits.is_range, (lc.bits.range_lo <= entryHi) && (entryLo <= lc.bits.range_hi),
+        Mux(l_uop.is_vec.get, (lcDw >= entryLo) && (lcDw <= entryHi), dword_addr_matches(w)))
     }) else dword_addr_matches
 
+    //@req-spec-memord.e8
+    //@req-spec-memord.e10
+    // A unit-stride vector store RANGE search already decided overlap by dword range; its byte_mask
+    // describes only the first dword, so the scalar byte-mask test must not veto it.
+    val lcam_is_range = widthMap(w => if (usingRVV) (io.core.lsu_vec.get.lcam(w).valid && io.core.lsu_vec.get.lcam(w).bits.is_range) else false.B)
     // Searcher is a store
     for (w <- 0 until lsuWidth) {
 
@@ -1456,14 +1501,17 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
         // executed yet, this load must be squashed
         ldq_observed(i) := true.B
       }
+      //@req-spec-memord.e7
+      val l_vec_ld     = if (usingRVV) l_uop.is_vec.get else false.B
+      val l_vec_seen   = if (usingRVV) (l_uop.is_vec.get && ldq_vec_rng_v(i)) else false.B
+      val l_st_visible = (l_vec_seen ||
+                          (!l_vec_ld && l_addr.valid && (l_executed || l_succeeded) && !l_addr_is_virtual))
       when (       do_st_search(w)                                     &&
                    l_valid                                             &&
-                   l_addr.valid                                        &&
-                   (l_executed || l_succeeded)                         &&
-                   !l_addr_is_virtual                                  &&
+                   l_st_visible                                        &&
                    IdxAgeOt(lcam_stq_idx(w), l_next_stq_idx)           &&
                    st_addr_matches(w)                                  &&
-                   mask_overlap(w)) {
+                   (mask_overlap(w) || l_vec_ld || lcam_is_range(w))) {
 
         // searcher is older than the load
         // the lcam entry depends on the stq_entry -> stq entry pointed to by lcam_stq_idx(w) is older
@@ -1472,7 +1520,7 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
         // the stq entry forwarded out of is even older than this store
         val forwarded_is_older = IsOlderLSU(l_forward_stq_idx, lcam_stq_idx(w), l_uop.stq_idx)
         // We are older than this load, which overlapped us.
-        when (!l_forward_std_val || // If the load wasn't forwarded, it definitely failed
+        when (l_vec_ld || !l_forward_std_val || // A vector load never forwards via the scalar CAM; if the load wasn't forwarded, it definitely failed
           ((l_forward_stq_idx =/= lcam_stq_idx(w)) && forwarded_is_older)) { // If the load forwarded from us, we might be ok
           ldq_order_fail(i) := true.B
           failed_load := true.B
@@ -1503,7 +1551,9 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
 	      // can also forward from the next cycle
           when (!(l_executed && (l_succeeded || l_will_succeed))) {
             s1_set_execute(lcam_ldq_idx(w))    := false.B
-            when (RegNext(dmem_req_fire(w) && !s0_kills(w)) && !fired_load_agen(w) && s1_kill_victim_ok(w)) {
+            when (lcamIsVec(w)) {
+              vecKillSite(w) := true.B
+            } .elsewhen (RegNext(dmem_req_fire(w) && !s0_kills(w)) && !fired_load_agen(w) && s1_kill_victim_ok(w)) {
               io.dmem.s1_kill(w)               := true.B
             }
             kill_forward(w)                    := true.B
@@ -1528,7 +1578,9 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
             nack_mask_overlap                  &&
             IsOlderLSU(io.dmem.nack(wi).bits.uop.ldq_idx, lcam_ldq_idx(w), ldq_head)) {
         s1_set_execute(lcam_ldq_idx(w)) := false.B
-        when (RegNext(dmem_req_fire(w) && !s0_kills(w)) && !fired_load_agen(w) && s1_kill_victim_ok(w)) {
+        when (lcamIsVec(w)) {
+          vecKillSite(w) := true.B
+        } .elsewhen (RegNext(dmem_req_fire(w) && !s0_kills(w)) && !fired_load_agen(w) && s1_kill_victim_ok(w)) {
           io.dmem.s1_kill(w) := true.B
         }
         kill_forward(w) := true.B
@@ -1588,7 +1640,14 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
                                 (s_addr.bits(corePAddrBits-1,wordOffBits) === lcam_addr(w)(corePAddrBits-1,wordOffBits)))
       val mask_union = lcam_mask(w) & write_mask
 
-      addr_matches(w)(i)    := (mask_union =/= 0.U) && dword_addr_matches
+      // A vector unit-stride LOAD range search names the whole [range_lo, range_hi] dword window, not just
+      // the first dword: a scalar store anywhere inside it overlaps (and can never forward to the range).
+      val vecRngSearch = if (usingRVV) (io.core.lsu_vec.get.lcam(w).valid && io.core.lsu_vec.get.lcam(w).bits.is_range &&
+                                        io.core.lsu_vec.get.lcam(w).bits.is_load_search) else false.B
+      val sDw = s_addr.bits(corePAddrBits-1,3)
+      val stInRange = if (usingRVV) (s_addr.valid && !s_uop.is_amo && !s_addr_is_virtual &&
+                        (sDw >= io.core.lsu_vec.get.lcam(w).bits.range_lo) && (sDw <= io.core.lsu_vec.get.lcam(w).bits.range_hi)) else false.B
+      addr_matches(w)(i)    := Mux(vecRngSearch, stInRange, (mask_union =/= 0.U) && dword_addr_matches)
       //@req-spec-memord.a20
       //@req-spec-memord.a21
       // ===> THIS CAM IS SCALAR-ONLY, AND A VECTOR STQ ENTRY MUST NOT ENTER IT.
@@ -1616,7 +1675,7 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
           addr_matches(w)(i) := false.B
         }
       }
-      forward_matches(w)(i) := addr_matches(w)(i) && s_data.valid && (mask_union === lcam_mask(w))
+      forward_matches(w)(i) := addr_matches(w)(i) && s_data.valid && (mask_union === lcam_mask(w)) && !vecRngSearch
 
       prs2_matches(w)(i) := (s_uop.prs2 === lcam_uop(w).pdst &&
                              s_uop.lrs2_rtype === RT_FIX &&
@@ -1663,7 +1722,9 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
     val has_older_amo = (stq_amos.asUInt & age_matches(w).asUInt) =/= 0.U
     //tianrui: this is the place of the bug
     when (do_ld_search(w) && (has_older_amo || (ldst_addr_matches(w) =/= 0.U))) {
-      when (RegNext(dmem_req_fire(w) && !s0_kills(w)) && !fired_load_agen(w) && s1_kill_victim_ok(w)) {
+      when (lcamIsVec(w)) {
+        vecKillSite(w) := true.B
+      } .elsewhen (RegNext(dmem_req_fire(w) && !s0_kills(w)) && !fired_load_agen(w) && s1_kill_victim_ok(w)) {
         io.dmem.s1_kill(w)               := true.B
       }
       s1_set_execute(lcam_ldq_idx(w)) := false.B
@@ -2332,9 +2393,11 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
     //@req-spec-rename.b6
     for (w <- 0 until coreWidth) {
       vec.ld_alloc(w).valid := dis_uops(w).valid && dis_uops(w).bits.uses_ldq
-      vec.ld_alloc(w).bits  := io.core.dis_ldq_idx(w)
+      //@req-spec-lsu.a3
+      // The index of the REGISTERED dispatch (dis_uops), not this cycle's next-enqueue index: valid is one cycle late.
+      vec.ld_alloc(w).bits  := dis_uops(w).bits.ldq_idx
       vec.st_alloc(w).valid := dis_uops(w).valid && dis_uops(w).bits.uses_stq
-      vec.st_alloc(w).bits  := io.core.dis_stq_idx(w)
+      vec.st_alloc(w).bits  := dis_uops(w).bits.stq_idx
     }
 
     vec.ldq_head         := ldq_head
@@ -2368,7 +2431,7 @@ class LSU(implicit p: Parameters, edge: TLEdgeOut) extends BoomModule()(p)
       vec.ld_search(w).bits.ldq_idx        := lcam_ldq_idx(w)
       vec.ld_search(w).bits.next_stq_idx   := lcam_next_stq_idx(w)
       vec.ld_search(w).bits.is_vec         := lcam_uop(w).is_vec.get
-      vec.ld_search(w).bits.is_unit_stride := lcam_uop(w).v_is_unit_stride.get
+      vec.ld_search(w).bits.is_unit_stride := lcam_uop(w).v_is_unit_stride.get || (lc.valid && lc.bits.is_load_search && lc.bits.is_range)
       vec.ld_search(w).bits.range_base     := lc.bits.paddr
       val rangeLenW = vec.ld_search(w).bits.range_len.getWidth
       vec.ld_search(w).bits.range_len      :=

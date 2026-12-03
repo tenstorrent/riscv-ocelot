@@ -139,6 +139,11 @@ undersizing rather than by opportunistic allocation. The unit-stride queues are 
 ``nOP.v`` per instruction rather than one per element (:ref:`us-queue`), so an element-count floor
 does not apply to them.
 
+**A surplus trim keeps the queue and the reservation equal.** When the surplus reservation of an
+instruction is released at execute, the element queue's allocation tail is rebased to the
+reservation's trimmed tail, so the queue and the reservation books stay equal and a later claim
+never exceeds the queue's availability.
+
 
 .. _us-queue:
 
@@ -412,6 +417,30 @@ The hold reuses existing |boom| machinery rather than adding a structure:
 Memory-dependency speculation (a load issuing past a store whose address is not yet known) reuses
 |boom|'s existing predictor and ordering-violation replay path, now extended to fire on the
 cross-queue matches above.
+
+.. _vec-order-gate:
+
+Vector Load Ordering Gate and Late Kill
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The refetch recovery above cannot repair a *committed* vector store whose data half is still in
+flight, because a pipeline flush kills in-flight DGEN. |caracal| therefore keeps vector stores and
+vector loads ordered **before** any load reads the D$, and uses the replay only as a backstop:
+
+- **A vector store's STQ data bit means its data has been captured.** The ROB busy clear, and so
+  commit, of a vector store waits for its data half to be fully enqueued into ``st_*_DATA_Q``.
+- **Ordering gate.** A vector load is neither admitted nor granted the D$ while an older vector
+  store in the STQ has not yet presented its range (``t1_presented``). Admission is gated as well as the
+  grant because an admitted load owns LCB entries that the older load behind the store's commit needs.
+- **Late kill.** A vector LCAM search is presented in the same cycle as its beat's D$ request, so the
+  ordering kill lands one cycle late, on the presenting beat and on every beat of the same load that
+  fired that cycle. A killed or nacked beat is replayed and presents its whole range again.
+- **Held beats do not block replays.** A parked beat of a held load never occupies the replay pick
+  ahead of an older load's replayed beat, and a beat killed at s1 backs off before replaying.
+- **ROB rollback.** An order-fail may flag a row the PNR has already passed, so on a rollback the PNR falls back to the head.
+- **Order-fail footprint.** A vector load's range footprint is initialised at its own dispatch slot and
+  an older-store search that overlaps it sets the load's ``order_fail``; a hold predicted by a tier-1
+  match with no tier-2 row is admitted as a hold.
 
 .. _order-fail-replay:
 

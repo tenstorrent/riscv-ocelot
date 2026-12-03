@@ -504,7 +504,8 @@ from Tenstorrent Inc.
   what is being suppressed, and every source group to answer the pulls still
   coming.
 
-  `tag_killed` is CLEARED ONLY BY ALLOCATION (part 2), so setting it is idempotent:
+  `tag_killed` is CLEARED BY ALLOCATION (part 2) and, without `srcReuse`, ALSO BY FREE
+  (`& ~freeMask`, so VecCiiFlush's `killed => valid` assertion holds after the drain ends); setting it is idempotent:
   a second flush mid-drain ORs the same bits again and changes nothing for an entry
   that already carries it. No re-initialization on the second flush, no per-tag
   flush counter, no drain restart.

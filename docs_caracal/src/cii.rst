@@ -379,6 +379,13 @@ because all four reads share the same latency, preserving the order costs no reo
 Scalar ``.vx``/``.vf`` operands are captured from the INT/FP bypass at issue into the side-table and
 served on request without touching the VRF.
 
+**Scalar wakeups reach the vector issue queue late enough for the capture to see the value.** The
+scalar capture reads the INT/FP register file at grant and there is no bypass into it, so the host
+delays the ALU fast wakeups it presents to ``IQ_V_ALU`` by one cycle, and delays the FPU fast wakeups by two
+cycles and presents them non-bypassable. A delayed wakeup is dropped if its producer is killed by a
+branch or flush while it is delayed, and a delayed ALU wakeup is also dropped if the issue arbiter squashes its producer. The drop
+conditions of a delayed ALU wakeup are those of its own ALU unit, never those of another ALU unit.
+
 **Two lanes may name the same member in the same cycle, and the host simply reads it twice.**
 Nothing coalesces the duplicate. Each Src-Request lane owns its own read port, so ``vadd.vv v1, v2,
 v2`` — whose two sources rename to a single PRN — reads that PRN on two ports in the same cycle at
@@ -446,6 +453,17 @@ Instruction, operands, and results map onto the CII channels as follows:
   each needed member, **including the ``v0`` mask and, for tail-/mask-undisturbed
   operations, the old destination group**. Returned Src-Data is presented to the datapath in
   member (``op_offset``) order.
+- **Multiply-add operand mapping.** For ``vfmadd``/``vfmsub``/``vfnmadd``/``vfnmsub`` and
+  ``vmadd``/``vnmsub`` the wrapper maps staging port 1 to ``vd``, port 2 to ``vs2`` and port 0 to
+  ``vs1``, so the datapath computes ``a*b+c`` with ``vd`` as the multiplicand.
+- **Add/subtract old-destination operand.** For ``vfadd``/``vfsub``/``vfrsub`` the wrapper presents
+  the old destination ``vd`` on staging port 1, so the masked-off and tail-undisturbed merge keeps ``vd``.
+- **FP divide and square root.** The VPU supports ``vfdiv`` and ``vfsqrt`` at SEW = 64 as well as
+  SEW = 16 and 32, and an FP square root never completes through the integer-divider acknowledge.
+- **Mask-destination tail.** For a mask-producing instruction (the compares, ``vmadc``/``vmsbc`` and
+  the mask-register logicals) the elements at bit ``vl`` and above are tail elements and are always
+  treated as tail-agnostic, whatever ``vta`` holds (RVV 1.0, section 3.4.3). The cosim bridge masks
+  those bits on both sides.
 - **Tail/mask policy is applied in the VPU.** Because the VPU pulls ``v0`` and the old
   destination, it applies ``vta``/``vma`` (from the vtype it is configured with) internally
   and returns **fully-formed** ``VLEN`` results. The host writes those back to the VRF

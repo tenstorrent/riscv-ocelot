@@ -1009,6 +1009,7 @@ class BoomCore(roccCSRs: Seq[Seq[CustomCSR]])(implicit p: Parameters) extends Bo
   var wu_idx = 0
   var wb_idx = 0
   var bypass_idx = 0
+  val aluWakeupIdx = scala.collection.mutable.ArrayBuffer[Int]()
   for (i <- 0 until lsuWidth) {
     int_wakeups(wu_idx) := io.lsu.iwakeups(i)
     rob.io.wb_resps(wb_idx) := RegNext(UpdateBrMask(brupdate, RegNext(rob.io.flush.valid), io.lsu.iresp(i)))
@@ -1102,6 +1103,7 @@ class BoomCore(roccCSRs: Seq[Seq[CustomCSR]])(implicit p: Parameters) extends Bo
     bypass_idx += 1
 
     int_wakeups(wu_idx) := fast_wakeup
+    aluWakeupIdx += wu_idx
     wu_idx += 1
 
     rob.io.wb_resps(wb_idx).valid  := RegNext(unit.io_alu_resp.valid && !IsKilledByBranch(brupdate, RegNext(rob.io.flush.valid), unit.io_alu_resp.bits))
@@ -1527,8 +1529,45 @@ class BoomCore(roccCSRs: Seq[Seq[CustomCSR]])(implicit p: Parameters) extends Bo
         !IsKilledByBranch(brupdate, RegNext(rob.io.flush.valid), lateBits.uop)
       vecIntWakeups(int_wakeups.length + i).bits := lateBits
     }
+    // ALU fast wakeups fire at issue; the IRF write lands three cycles later (iss, arb, rrd,
+    // exe). A CII grant right after the wakeup reads the IRF a cycle too early and the s1
+    // snoop only catches a write landing exactly at s1 (`addi a1,x0,53; ...; vmv.v.x v2,a1`
+    // captured the stale preg). Delay them one cycle so the write coincides with the snoop;
+    // a producer squashed in the arbiter in that cycle (io_squash_iss) never writes, so its
+    // delayed wakeup is dropped.
+    //@req-spec-cii.f47
+    //@req-spec-cii.f50
+    //@req-spec-cii.f51
+    //@req-spec-cii.f52
+    val vecIntWakeupsAlu = WireInit(vecIntWakeups)   // delayed-ALU copy for iq_v_alu ONLY (load/store queues keep the undelayed one)
+    for ((i, k) <- aluWakeupIdx.zipWithIndex) {
+      val w     = int_wakeups(i)
+      val dv    = RegNext(w.valid && !IsKilledByBranch(brupdate, RegNext(rob.io.flush.valid), w.bits.uop), false.B)
+      val db    = RegNext(UpdateBrMask(brupdate, w.bits))
+      vecIntWakeupsAlu(i).valid := dv && !alu_exe_units(k).io_squash_iss && alu_exe_units(k).io_child_rebusy === 0.U && !IsKilledByBranch(brupdate, RegNext(rob.io.flush.valid), db.uop)
+      vecIntWakeupsAlu(i).bits  := db
+    }
     v.io.int_wakeups := vecIntWakeups
-    v.io.fp_wakeups  := fp_pipeline.io.wakeups
+    v.io.int_wakeups_alu := vecIntWakeupsAlu
+    // FPU fast wakeups (bypassable) lead the FRF write by fastWakeupLatency+3 - 2 cycles:
+    // a scalar FP consumer has a bypass network, the CII FP read does not and read a
+    // stale preg (somier `fmul.d; vfmv.v.f`). The vector side sees the FPU port(s)
+    // two cycles late, as non-bypassable; LSU/vec-writeback FP wakeups already fire
+    // at write time and pass through unchanged.
+    //@req-spec-cii.f48
+    //@req-spec-cii.f49
+    //@req-spec-cii.f50
+    val vecFpWakeups = WireInit(fp_pipeline.io.wakeups)
+    for (i <- 0 until fp_pipeline.exe_units.length) {
+      val d1v = RegNext(fp_pipeline.io.wakeups(i).valid && !IsKilledByBranch(brupdate, RegNext(rob.io.flush.valid), fp_pipeline.io.wakeups(i).bits.uop), false.B)
+      val d1b = RegNext(UpdateBrMask(brupdate, fp_pipeline.io.wakeups(i).bits))
+      val d2v = RegNext(d1v && !IsKilledByBranch(brupdate, RegNext(rob.io.flush.valid), d1b.uop), false.B)
+      val d2b = RegNext(UpdateBrMask(brupdate, d1b))
+      vecFpWakeups(i).valid := d2v && !IsKilledByBranch(brupdate, RegNext(rob.io.flush.valid), d2b.uop)
+      vecFpWakeups(i).bits  := d2b
+      vecFpWakeups(i).bits.bypassable := false.B
+    }
+    v.io.fp_wakeups  := vecFpWakeups
 
     // The retraction half of the speculative wakeup, and the grant squash.
     // These are NOT optional and a tie-off is NOT conservative: a vector slot
