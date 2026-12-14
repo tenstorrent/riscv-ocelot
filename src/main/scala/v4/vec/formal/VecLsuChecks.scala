@@ -18,9 +18,11 @@ object VecLsuChecks {
   def apply(
     stUsWritePass:     Bool,
     stSsiPass2Prev:    Bool,
-    stUsCursorWrValid: Bool,
-    stUsCursorWrBits:  UInt,
-    stUsTotalElems:    UInt,
+    stUsP1Done:        Bool,
+    stUsSquashNow:     Bool,
+    stUsAhead:         UInt,
+    stUsP2Ptr:         UInt,
+    stUsUpdateIdx:     UInt,
     stUsUpdateValid:   Bool,
     stBeatReqValid:    Bool,
     stBeatUsHead:      Bool,
@@ -85,7 +87,7 @@ object VecLsuChecks {
 
     //@formal-req-spec-lsu.j8
     AssertProperty(
-      stUsUpdateValid |-> Sequence.BoolSequence(!stUsWritePass),
+      stUsUpdateValid |-> Sequence.BoolSequence(!(stUsWritePass && stUsUpdateIdx === stUsP2Ptr)),
       label = Some("vec_lsu_st_us_paddr_writeback_before_write_pass")
     )
 
@@ -95,15 +97,14 @@ object VecLsuChecks {
     //@formal-req-spec-lsu.j8
     //@formal-req-spec-lsu.j11
     AssertProperty(
-      Sequence.BoolSequence(
-        stUsCursorWrValid && !stUsWritePass && (stUsCursorWrBits >= stUsTotalElems)
-      ) |=> stUsWritePass,
+      Sequence.BoolSequence(stUsP1Done && !stUsSquashNow) |=>
+        Sequence.BoolSequence(stUsAhead =/= 0.U),
       label = Some("vec_lsu_st_us_write_pass_follows_translate")
     )
 
     // Antecedent reachability for vec_lsu_st_us_write_pass_follows_translate (formal-lsu.j11).
     CoverProperty(
-      stUsCursorWrValid && !stUsWritePass && (stUsCursorWrBits >= stUsTotalElems),
+      stUsP1Done && !stUsSquashNow,
       label = Some("vec_lsu_st_us_translate_complete_seen")
     )
 

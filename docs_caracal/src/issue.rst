@@ -131,31 +131,24 @@ the implementation:
 
    1. LSU half AGEN                (needs base GPR, + index vector, + mask — all from older producers)
    2. → group-safe / clr_unsafe    (lsu.scala:1443, on do_st_search)
-   3. → PNR advances past this ROB entry
-   4. → coprocessor half becomes PNR-eligible in IQ_V_ALU and is granted
-   5. → coprocessor transposes, writes pvtmp, emits group-done
-   6. → LSU half DGEN reads pvtmp as store data
+   3. → coprocessor half is granted in IQ_V_ALU when its own operands are ready (no PNR gate)
+   4. → coprocessor transposes, writes pvtmp, emits group-done
+   5. → LSU half DGEN reads pvtmp as store data
 
 Two requirements follow:
 
 - **AGEN and DGEN of the same issue slot must be independently grantable, in that order, separated by
-  a long and variable delay** (steps 1 and 6 can be hundreds of cycles apart). The slot cannot treat
+  a long and variable delay** (steps 1 and 5 can be hundreds of cycles apart). The slot cannot treat
   AGEN+DGEN as a single grant.
 - **There is no circular wait**, so the chain cannot deadlock: every operand step 1 depends on comes
-  from an instruction *older* than the segmented store, and the coprocessor half's PNR eligibility
-  depends only on its own store's address translation. It is a long serial chain, not a cycle.
+  from an instruction *older* than the segmented store, and the coprocessor half depends only on its own
+  operands. It is a long serial chain, not a cycle.
 
-**What makes the shared ROB entry pass the PNR.** The entry carries **one** ``rob_unsafe`` bit, and
-the LSU half's first address translation clearing it is **sufficient** — nothing waits on the
-coprocessor half. The PNR tracks the resolution of *speculation*, not completion, so a ROB entry with
-a half still un-issued is treated no differently from any other safe entry; completion is what the
-ROB's "other half pending" flag tracks, separately. Requiring *both* halves safe is what would close
-the cycle above: the coprocessor half cannot issue until the PNR passes the entry, so gating the PNR
-on that half issuing would deadlock.
-
-This chain is also why ``IQ_V_ALU`` must not be a head-only FIFO: step 4 can stall for the duration of
-a 256-element translation pass, and in a head-only queue that stall would block every younger vector
-arithmetic op (see the Issue/Scheduling Stage).
+The coprocessor half is not gated on the LSU half's translation: ``IQ_V_ALU`` has no PNR gate, so the half is
+granted when its own operands are ready and writes ``pvtmp`` early. The LSU half's DGEN waits for the ``pvtmp``
+group-done. If the LSU half later faults or is squashed, the coprocessor half's ``pvtmp`` write is discarded by the
+kill contract (:ref:`srcreuse-kill`) or freed with the ROB entry. Because the coprocessor half does not wait for
+translation, it no longer blocks the head of the in-order ``IQ_V_ALU``.
 
 .. _issue-sched-stage:
 
@@ -184,37 +177,17 @@ however, differs by queue:
   **age-ordered collapsing** Issue Queue and its priority-encoder select unchanged — they grant the
   **oldest *ready*** entry and may skip a not-ready older entry (out-of-order issue among ready ops).
   This is correct for vector loads/stores because the V-LSU is out-of-order.
-- **``IQ_V_ALU`` is age-ordered collapsing with a *per-entry* past-PNR gate.** Like the other queues
-  it grants the **oldest *ready*** entry, but an entry is only *eligible* once it is **past the PNR** —
-  its ROB entry is older than ``rob.io.rob_pnr_idx`` (see the ROB Point-of-No-Return logic) — so every
-  op handed to the CII is individually non-speculative, RoCC-style. The cost is latency: a vector
-  arithmetic op cannot start on the CII until older branches have resolved and older loads have
-  disambiguated (the PNR has swept past it).
-
-  .. note::
-
-     **Why this is not a head-only FIFO.** Earlier drafts made ``IQ_V_ALU`` a strict in-order FIFO,
-     presenting only its oldest entry, justified as "it feeds the **in-order** CII in program order."
-     That conflates two different things. The VPU being in-order means it processes **one instruction
-     at a time**; it does *not* require **program-order issue**, because rename has already resolved
-     every register dependence before an op crosses the CII. The three things that could have required
-     program order do not:
-
-     - **vtype/vl delivery** — would require it only if configuration arrived out-of-band via a
-       serializing ``VCONFIG`` write. It does not: vtype/vl/vstart/vxrm ride the **per-instruction
-       issue packet** (:ref:`cii-issue-packet`).
-     - **``vxsat``/``fflags`` precision** — accumulated at commit in ROB order, so unaffected.
-     - **tag/credit model** — tags are opaque and results already "may return out of order."
-
-     The head-only variant had a concrete cost: a segmented store's coprocessor half sits at the head
-     unable to issue until its *own* LSU half has translated its entire element set
-     (:ref:`shared-store-chain`), blocking **every** younger vector arithmetic op behind it for
-     potentially hundreds of cycles of dead VPU time. Age-ordered issue with a per-entry PNR gate
-     removes that head-of-line block while preserving the non-speculative property exactly.
+- **``IQ_V_ALU`` is in-order and speculative.** It grants strictly in program order, presenting only
+  its oldest entry, and it does not gate eligibility on the PNR: entries issue speculatively
+  (:ref:`srcreuse-issue`). In-order issue is required because a source operand whose most recent
+  producer is an HXI uop is **pre-readied** when its consumer is allocated (:ref:`srcreuse-preready`),
+  so a consumer can sit in the queue before its producer has issued and the producer must reach the
+  VPU first. Branch mispredicts therefore reach the HXI and are handled by the kill contract in
+  :ref:`srcreuse-kill`.
 
   Squashed ``IQ_V_ALU`` entries are dropped from the queue before they ever issue. Ops **already
-  accepted by the CII** are a separate matter: past-PNR is *not* a commit guarantee, and a ROB-head
-  flush can squash them — see :ref:`cii-flush`.
+  accepted by the CII** are a separate matter: a branch mispredict or a ROB-head flush can squash
+  them — see :ref:`cii-flush` and :ref:`srcreuse-kill`.
 
 
 Wakeup Networks
@@ -281,10 +254,8 @@ ready:
 
    request := slot_valid && !iw_issued && scalar_operands_ready && vector_operands_ready
 
-For **``IQ_V_ALU``** each entry additionally gates on being non-speculative (RoCC-style), so its
-eligibility is ``request && is_older(rob_idx, rob_pnr_idx)`` — a **per-entry** gate, applied to every
-slot rather than only to the head, see the Issue/Scheduling Stage.
-``IQ_V_LOAD``/``IQ_V_STORE`` do not gate on the PNR (vector memory may
+``IQ_V_ALU`` is in-order and does not gate on the PNR (:ref:`srcreuse-issue`); a hinted source counts as ready
+at allocation (:ref:`srcreuse-preready`). ``IQ_V_LOAD``/``IQ_V_STORE`` do not gate on the PNR either (vector memory may
 issue speculatively; the LSU handles ordering/replay and stores write memory only post-commit).
 
 For vector **stores** the existing mem-slot AGEN/DGEN split is extended: the
@@ -390,11 +361,9 @@ The single-stage approach with extended vector slots offers the following benefi
 3. **A vector ``OP.v`` is allocated and selected once.** There is no second issue stage, so
    there is no double allocation, no second priority-encoder select, and no cross-queue
    kill/replay to keep consistent.
-4. **Enables a detached in-order CII co-processor.** ``IQ_V_ALU`` is **age-ordered with a per-entry
-   past-PNR gate**: like RoCC it issues only instructions that are individually **past the PNR**
-   (non-speculative), so the CII needs no *branch* kill — the PNR cannot sweep past an unresolved
-   branch. It does need a **drain-on-flush** path for ROB-head flushes, because past-PNR is not a
-   commit guarantee (:ref:`cii-flush`). Segmented-LS shared instructions rendezvous via the ``pvtmp``
+4. **Enables a detached in-order CII co-processor.** ``IQ_V_ALU`` is **in-order and speculative**, so the
+   CII needs a kill path for branch mispredicts (:ref:`srcreuse-kill`) as well as the **drain-on-flush**
+   path for ROB-head flushes (:ref:`cii-flush`). Segmented-LS shared instructions rendezvous via the ``pvtmp``
    group.
 5. **Cracking of vector instructions in the frontend is unnecessary**, made possible by the
    atomic LMUL vector mapper and AGEN-time element cracking.

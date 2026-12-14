@@ -151,12 +151,11 @@ exact and never advertise at zero credits.
 Issue: from ``IQ_V_ALU`` to the CII
 -----------------------------------
 
-Vector arithmetic dispatches to ``IQ_V_ALU`` (:doc:`issue`), which is **age-ordered collapsing with
-a per-entry past-PNR gate**: every entry becomes eligible only once it is **past the PNR**, so each
-op handed to the CII is individually non-speculative, RoCC-style. |caracal| therefore does **not**
-implement the speculative *rename* model from ``interface_details.adoc`` (its shadow table and
-``cv0–cv31`` copy registers): the past-PNR discipline removes any need for rename shadowing or
-re-execution on the coprocessor side.
+Vector arithmetic dispatches to ``IQ_V_ALU`` (:doc:`issue`), which is **in-order and speculative**
+(:ref:`srcreuse-issue`): ops handed to the CII may be on a mispredicted path, so the host discards the
+effects of killed ops (:ref:`srcreuse-kill`). |caracal| does **not** implement the speculative *rename* model
+from ``interface_details.adoc`` (its shadow table and ``cv0–cv31`` copy registers): the VPU has no
+kill input and the host owns all rollback.
 
 It does **not** remove the need for a flush path — see :ref:`cii-flush`.
 
@@ -238,9 +237,8 @@ Flush recovery: past-PNR is not a commit guarantee
    |boom|, because :ref:`mem-order` deliberately extends ``order_fail`` to fire on cross-queue
    vector/scalar matches.
 
-**Branch mispredicts, by contrast, genuinely cannot reach the CII.** ``is_br``/``is_jalr`` set
-``starts_unsafe`` (``micro-op.scala:164``), so the PNR can never sweep past an unresolved branch, so
-no in-flight tag is ever younger than one. Branch recovery costs the coprocessor nothing.
+**Branch mispredicts also reach the CII**, because ``IQ_V_ALU`` issues speculatively. They kill every live tag
+whose branch mask matches, using the same drain-and-discard behaviour as a flush (:ref:`srcreuse-kill`).
 
 
 .. _cii-kill-contract:
@@ -248,8 +246,9 @@ no in-flight tag is ever younger than one. Branch recovery costs the coprocessor
 The kill contract
 ~~~~~~~~~~~~~~~~~~
 
-**Trigger — ``rob.io.flush.valid`` only.** Never ``brupdate.b2.mispredict`` (unreachable by
-construction, above; assert it).
+**Trigger — ``rob.io.flush.valid`` for the broadcast kill.** The broadcast kill is triggered only by
+``rob.io.flush.valid``. A branch mispredict never raises the broadcast; it kills per tag by branch mask
+(:ref:`srcreuse-kill`).
 
 **Scope — every live tag, with no age comparison.** ``io.flush.bits`` carries no ``rob_idx``
 (``rob.scala:613-622``) and does not need to: ``flush_val = exception_thrown || flush_commit`` and both
@@ -380,6 +379,13 @@ because all four reads share the same latency, preserving the order costs no reo
 Scalar ``.vx``/``.vf`` operands are captured from the INT/FP bypass at issue into the side-table and
 served on request without touching the VRF.
 
+**Scalar wakeups reach the vector issue queue late enough for the capture to see the value.** The
+scalar capture reads the INT/FP register file at grant and there is no bypass into it, so the host
+delays the ALU fast wakeups it presents to ``IQ_V_ALU`` by one cycle, and delays the FPU fast wakeups by two
+cycles and presents them non-bypassable. A delayed wakeup is dropped if its producer is killed by a
+branch or flush while it is delayed, and a delayed ALU wakeup is also dropped if the issue arbiter squashes its producer. The drop
+conditions of a delayed ALU wakeup are those of its own ALU unit, never those of another ALU unit.
+
 **Two lanes may name the same member in the same cycle, and the host simply reads it twice.**
 Nothing coalesces the duplicate. Each Src-Request lane owns its own read port, so ``vadd.vv v1, v2,
 v2`` — whose two sources rename to a single PRN — reads that PRN on two ports in the same cycle at
@@ -441,12 +447,23 @@ Instruction, operands, and results map onto the CII channels as follows:
 
 - **Issue** — the CII wrapper unpacks ``{tag, instr[31:0]}`` and feeds the VPU decoder; the
   ``tag`` is correlated with the VPU's internal instruction id so results can be matched
-  back. The ``src_reuse_hint`` is **ignored** — the VPU always re-pulls its source operands
-  (eliding redundant pulls is a later optimization).
+  back. The ``src_reuse_hint`` is **honoured**: the VPU never requests a hinted source and supplies it from
+  its cached register file (:ref:`srcreuse-vpu`).
 - **Operand pull** — from the decoded source enables the wrapper issues a Src-Request for
   each needed member, **including the ``v0`` mask and, for tail-/mask-undisturbed
   operations, the old destination group**. Returned Src-Data is presented to the datapath in
   member (``op_offset``) order.
+- **Multiply-add operand mapping.** For ``vfmadd``/``vfmsub``/``vfnmadd``/``vfnmsub`` and
+  ``vmadd``/``vnmsub`` the wrapper maps staging port 1 to ``vd``, port 2 to ``vs2`` and port 0 to
+  ``vs1``, so the datapath computes ``a*b+c`` with ``vd`` as the multiplicand.
+- **Add/subtract old-destination operand.** For ``vfadd``/``vfsub``/``vfrsub`` the wrapper presents
+  the old destination ``vd`` on staging port 1, so the masked-off and tail-undisturbed merge keeps ``vd``.
+- **FP divide and square root.** The VPU supports ``vfdiv`` and ``vfsqrt`` at SEW = 64 as well as
+  SEW = 16 and 32, and an FP square root never completes through the integer-divider acknowledge.
+- **Mask-destination tail.** For a mask-producing instruction (the compares, ``vmadc``/``vmsbc`` and
+  the mask-register logicals) the elements at bit ``vl`` and above are tail elements and are always
+  treated as tail-agnostic, whatever ``vta`` holds (RVV 1.0, section 3.4.3). The cosim bridge masks
+  those bits on both sides.
 - **Tail/mask policy is applied in the VPU.** Because the VPU pulls ``v0`` and the old
   destination, it applies ``vta``/``vma`` (from the vtype it is configured with) internally
   and returns **fully-formed** ``VLEN`` results. The host writes those back to the VRF
@@ -472,16 +489,13 @@ transpose group-done is the second half; with it wired, full segmented LS — de
 Milestone 1 — completes.
 
 For a segmented **store** the roles reverse (the CII writes ``pvtmp``, the LSU reads it as store
-data), and the coprocessor half cannot be granted until the LSU half has already translated its
-address set — a six-step serial chain documented in :ref:`shared-store-chain`. Two consequences land
-on this interface: the store's DGEN wakeup must be muxed onto ``pvtmp`` rather than ``pvs3``, and
-``IQ_V_ALU`` must not be a head-only FIFO, or that chain would stall every younger vector arithmetic
-op behind it.
+data), and the coprocessor half no longer waits for the LSU half to translate its
+address set — a serial chain documented in :ref:`shared-store-chain`. One consequence lands
+on this interface: the store's DGEN wakeup must be muxed onto ``pvtmp`` rather than ``pvs3``.
 
 The coprocessor half learns that the translation is done through **no new mechanism**. The LSU
 half's AGEN clears ``unsafe`` on the shared ROB entry, the PNR advances past it, and the half
-sitting in ``IQ_V_ALU`` becomes eligible under the same per-entry past-PNR gate every other CII op
-passes — steps 2 to 4 of that chain. There is no translation-complete signal, and the handoff is in
+sitting in ``IQ_V_ALU`` is granted when its own operands are ready, with no PNR gate — steps 2 to 3 of that chain. There is no translation-complete signal, and the handoff is in
 particular **not** a ``pvtmp`` group-done: for a store the CII *writes* ``pvtmp`` and the LSU reads
 it as store data, so that group-done is produced by the very half that would be waiting on it.
 

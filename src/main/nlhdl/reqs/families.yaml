@@ -129,6 +129,13 @@ families:
     sources:
       - docs_caracal/src/loadstore.rst
 
+  srcreuse:
+    description: >
+      HXI source reuse: the reuse hint, its generation in vector rename, pre-readying, in-order
+      speculative IQ_V_ALU issue with branch kill, and the VPU cached register file with forwarding.
+    sources:
+      - docs_caracal/src/srcreuse.rst
+
 # Section→family assignment. Only files listed here are governed by it; a source file
 # with no block falls back to the legacy rule, where every family sourcing it must ledger
 # all of its sections. The eight files below frontend.rst therefore still need

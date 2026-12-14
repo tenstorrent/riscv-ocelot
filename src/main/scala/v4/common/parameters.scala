@@ -405,6 +405,9 @@ trait HasBoomCoreParameters extends freechips.rocketchip.tile.HasCoreParameters
   def dcacheArbiterMode: String = vectorParams.dcacheArbiterMode
   def resvPtrSz: Int = hvp.resvPtrSz
   def enableVecCosimCheck: Boolean = vectorParams.enableVecCosimCheck
+  def srcReuse: Boolean = vectorParams.srcReuse
+  def srcReusePreReady: Boolean = vectorParams.srcReusePreReady
+  def srcReuseFwd: Boolean = vectorParams.srcReuseFwd
 
   // Delegated from VectorParams (A2): needs aluWidth/coreWidth/lsuWidth,
   // which a zero-dependency VectorParams can't see. Not new obligations --

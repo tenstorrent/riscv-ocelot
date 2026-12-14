@@ -322,6 +322,14 @@ module tt_vec_div_unit
    logic [31:0] fp32_div_result;         // IEEE FP32 output
    logic [4:0] fp32_div_exc;             // Exception flags
    
+   //@req-spec-cii.h28
+   //@req-spec-cii.h29
+   // FP64 division/sqrt unit interface
+   logic fp64_div_vld, fp64_sqrt_vld, fp64_div_ack, fp64_div_rts, fp64_div_rtr;
+   logic [63:0] fp64_div_a, fp64_div_b;  // IEEE FP64 inputs
+   logic [63:0] fp64_div_result;         // IEEE FP64 output
+   logic [4:0] fp64_div_exc;             // Exception flags
+
    // Current element being processed for integer operations
    logic [7:0] int_element_idx;
    logic [7:0] int_elements_per_reg;
@@ -384,6 +392,22 @@ module tt_vec_div_unit
       .o_exc(fp32_div_exc)
    );
    
+   // FP64 division/sqrt unit instantiation
+   tt_fp64_div fp64_div_unit (
+      .i_clk(i_clk),
+      .i_reset_n(i_reset_n),
+      .i_vld_div(fp64_div_vld),
+      .i_vld_sqrt(fp64_sqrt_vld),
+      .o_ack(fp64_div_ack),
+      .i_a(fp64_div_a),
+      .i_b(fp64_div_b),
+      .i_rm(i_frm),
+      .o_rts(fp64_div_rts),
+      .i_rtr(fp64_div_rtr),
+      .o_result(fp64_div_result),
+      .o_exc(fp64_div_exc)
+   );
+
    // Separate output result multiplexing for sqrt, sqrt7, rec7, and integer operations
    logic [VLEN-1:0] sqrt_result, sqrt7_result, rec7_result, int_div_result;
    logic [VLEN-1:0] sqrt_exc, sqrt7_exc, rec7_exc;
@@ -494,7 +518,7 @@ module tt_vec_div_unit
          
          // Update element index during processing
          if (int_div_state == INT_BUSY) begin
-            if ((int_div_ack && !stored_is_fdiv_op && !stored_is_sqrt_op) || ((fp16_div_rts || fp32_div_rts) && (stored_is_fdiv_op || stored_is_sqrt_op))) begin
+            if ((int_div_ack && !stored_is_fdiv_op && !stored_is_sqrt_op) || ((fp16_div_rts || fp32_div_rts || fp64_div_rts) && (stored_is_fdiv_op || stored_is_sqrt_op))) begin
                int_element_idx <= int_element_idx + 1;
             end
          end
@@ -522,7 +546,8 @@ module tt_vec_div_unit
          
          INT_BUSY: begin
             // Move to next element or completion for integer division
-            if (int_div_ack && !stored_is_fdiv_op) begin
+            //@req-spec-cii.h30
+            if (int_div_ack && !stored_is_fdiv_op && !stored_is_sqrt_op) begin  // FP sqrt must not take the integer-ack leg
                int_div_state_update = 1'b1;
                if (int_operation_complete) begin
                   int_div_state_nxt = INT_DONE;
@@ -530,7 +555,7 @@ module tt_vec_div_unit
                // Stay in INT_BUSY for next element
             end
             // Handle FP division/sqrt completion
-            else if ((fp16_div_rts || fp32_div_rts) && (stored_is_fdiv_op || stored_is_sqrt_op)) begin
+            else if ((fp16_div_rts || fp32_div_rts || fp64_div_rts) && (stored_is_fdiv_op || stored_is_sqrt_op)) begin
                int_div_state_update = 1'b1;
                if (int_operation_complete) begin
                   int_div_state_nxt = INT_DONE;
@@ -577,16 +602,16 @@ module tt_vec_div_unit
          // Extract current element data based on SEW
          case (stored_sew)
             2'b00: begin // SEW=8
-               int_div_rs1 = {56'b0, src1_sew8[int_element_idx]};
-               int_div_rs2 = {56'b0, src2_sew8[int_element_idx]};
+               int_div_rs1 = stored_is_signed_op ? {{56{src1_sew8[int_element_idx][7]}}, src1_sew8[int_element_idx]} : {56'b0, src1_sew8[int_element_idx]};
+               int_div_rs2 = stored_is_signed_op ? {{56{src2_sew8[int_element_idx][7]}}, src2_sew8[int_element_idx]} : {56'b0, src2_sew8[int_element_idx]};
             end
             2'b01: begin // SEW=16
-               int_div_rs1 = {48'b0, src1_sew16[int_element_idx]};
-               int_div_rs2 = {48'b0, src2_sew16[int_element_idx]};
+               int_div_rs1 = stored_is_signed_op ? {{48{src1_sew16[int_element_idx][15]}}, src1_sew16[int_element_idx]} : {48'b0, src1_sew16[int_element_idx]};
+               int_div_rs2 = stored_is_signed_op ? {{48{src2_sew16[int_element_idx][15]}}, src2_sew16[int_element_idx]} : {48'b0, src2_sew16[int_element_idx]};
             end
             2'b10: begin // SEW=32
-               int_div_rs1 = {32'b0, src1_sew32[int_element_idx]};
-               int_div_rs2 = {32'b0, src2_sew32[int_element_idx]};
+               int_div_rs1 = stored_is_signed_op ? {{32{src1_sew32[int_element_idx][31]}}, src1_sew32[int_element_idx]} : {32'b0, src1_sew32[int_element_idx]};
+               int_div_rs2 = stored_is_signed_op ? {{32{src2_sew32[int_element_idx][31]}}, src2_sew32[int_element_idx]} : {32'b0, src2_sew32[int_element_idx]};
             end
             2'b11: begin // SEW=64
                int_div_rs1 = src1_sew64[int_element_idx];
@@ -597,7 +622,7 @@ module tt_vec_div_unit
          // Control signals
          int_div_sgn = stored_is_signed_op;
          int_div_rem = stored_is_rem_op;
-         int_div_vld = !int_div_rts;  // Start next operation when previous is done
+         int_div_vld = !int_div_rts && !stored_is_fdiv_op && !stored_is_sqrt_op;  // Start next operation when previous is done (integer ops only)
       end
    end
    
@@ -615,6 +640,10 @@ module tt_vec_div_unit
       fp32_sqrt_vld = 1'b0;
       fp32_div_a = '0;
       fp32_div_b = '0;
+      fp64_div_vld = 1'b0;
+      fp64_sqrt_vld = 1'b0;
+      fp64_div_a = '0;
+      fp64_div_b = '0;
       
       if (int_div_state == INT_BUSY && (stored_is_fdiv_op || stored_is_sqrt_op)) begin
          // Extract current element data based on SEW
@@ -655,6 +684,21 @@ module tt_vec_div_unit
                   fp32_div_vld = !fp32_div_rts;  // Start div operation
                end
             end
+            2'b11: begin // SEW=64 (FP64)
+               if (stored_is_sqrt_op) begin
+                  fp64_div_a = src2_sew64[int_element_idx];  // Radicand (vs2)
+                  fp64_div_b = '0;
+                  fp64_sqrt_vld = !fp64_div_rts;
+               end else if (stored_is_reverse_div_op) begin
+                  fp64_div_a = src1_sew64[int_element_idx];  // Dividend (vs1 or scalar)
+                  fp64_div_b = src2_sew64[int_element_idx];  // Divisor (vs2)
+                  fp64_div_vld = !fp64_div_rts;
+               end else begin
+                  fp64_div_a = src2_sew64[int_element_idx];  // Dividend (vs2)
+                  fp64_div_b = src1_sew64[int_element_idx];  // Divisor (vs1 or scalar)
+                  fp64_div_vld = !fp64_div_rts;
+               end
+            end
          endcase
       end
    end
@@ -662,6 +706,7 @@ module tt_vec_div_unit
    // Always ready to accept FP results (blocking operation with dedicated writeback)
    assign fp16_div_rtr = 1'b1;
    assign fp32_div_rtr = 1'b1;
+   assign fp64_div_rtr = 1'b1;
    
    // Integer division result register - updated incrementally as each element completes
    always_ff @(posedge i_clk) begin
@@ -712,6 +757,11 @@ module tt_vec_div_unit
          else if (int_div_state == INT_BUSY && (stored_is_fdiv_op | stored_is_sqrt_op) && stored_sew == 2'b10 && fp32_div_rts && fp32_div_rtr) begin
             fp_div_result[int_element_idx*32 +: 32] <= fp32_div_result;
             fp_div_exc[int_element_idx*32 +: 5] <= fp32_div_exc;  // Accumulate exceptions
+         end
+         // Update FP64 result when each division completes
+         else if (int_div_state == INT_BUSY && (stored_is_fdiv_op | stored_is_sqrt_op) && stored_sew == 2'b11 && fp64_div_rts && fp64_div_rtr) begin
+            fp_div_result[int_element_idx*64 +: 64] <= fp64_div_result;
+            fp_div_exc[int_element_idx*64 +: 5] <= fp64_div_exc;
          end
       end
    end

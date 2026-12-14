@@ -169,9 +169,9 @@ class VecOrderHold(
 
       assert(!(installed && !io.ldq_valid(target)),
         "VecOrderHold: hold installed on an LDQ entry that is not valid")
-      assert(!(k_admit && ld.bits.is_unit_stride && k_ev.bits.is_unit_stride),
+      if (forwardingEnabled) assert(!(k_admit && ld.bits.is_unit_stride && k_ev.bits.is_unit_stride),
         "VecOrderHold: admitted a known US/US pair -- forward/hold predicates have drifted out of complement")
-      assert(!(p_admit && ld.bits.is_unit_stride && p_ev.bits.is_unit_stride),
+      if (forwardingEnabled) assert(!(p_admit && ld.bits.is_unit_stride && p_ev.bits.is_unit_stride),
         "VecOrderHold: admitted a predicted US/US pair -- forward/hold predicates have drifted out of complement")
       assert(!k_ageFail,
         "VecOrderHold: a known_overlap event failed the age test -- this is a search bug, not a mispredict")

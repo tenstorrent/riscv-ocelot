@@ -90,6 +90,12 @@ class VecQueueReservationIO(implicit p: Parameters) extends BoomBundle
 
   val rollback      = Input(Valid(new VecResvRollbackReq()))
   val rollback_tail = Output(Vec(6, UInt(resvPtrSz.W)))
+  //@req-spec-lsu.b20
+  // The tail after this cycle's surplus trim, per queue (valid only on a cycle whose trim is non-zero
+  // and no rollback). The queue must rebase to it or its tail stays above this module's allocTail and
+  // the two books diverge (claim exceeds avail).
+  val release_tail_valid = Output(Vec(6, Bool()))
+  val release_tail       = Output(Vec(6, UInt(resvPtrSz.W)))
 
   //@req-spec-lsu.b16
   // THE AGE-WINDOW BASE, NOT THE LSQ HEAD. Every `IsOlderLSU` in this module is
@@ -624,6 +630,10 @@ class VecQueueReservation(implicit p: Parameters) extends BoomModule
   }
 
   io.rollback_tail := rollbackTailNext
+  for (q <- 0 until nQueues) {
+    io.release_tail_valid(q) := !io.rollback.valid && releaseSum(q) =/= 0.U
+    io.release_tail(q)       := (allocTail(q) - releaseSum(q))(qSz - 1, 0)
+  }
 
   // =========================================================================
   // ---- 5/9. State update ----

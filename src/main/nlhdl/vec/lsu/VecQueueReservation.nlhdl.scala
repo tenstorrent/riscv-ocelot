@@ -313,6 +313,12 @@ from Tenstorrent Inc.
   VecLsu would wire two signals to nothing, and the next reader has to work out
   whether the omission is a bug. Declare exactly what is read.
 
+  //@req-spec-lsu.b20
+  `release_tail_valid` / `release_tail` — outputs, `Vec(nQueues, Bool)` / `Vec(nQueues, UInt)`:
+  on a cycle whose surplus trim is non-zero for a queue (and no rollback), the trimmed
+  allocation tail. VecLsu wires it to that queue's `resv.release_tail` so the queue's tail
+  and this module's `allocTail` stay equal.
+
   `rollback_tail` — output, `Vec(nQueues, UInt)`: the recomputed allocation tail
   per queue, for VecSquashUnit to apply to the six queues in the same cycle this
   module applies it to its own state, so the two cannot drift.

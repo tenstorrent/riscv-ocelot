@@ -67,7 +67,11 @@ from Tenstorrent Inc.
 <|begin_module|>
 
   <|begin_parameters|>
-  This module declares NO parameters, deliberately. Every width and lane count
+  This module declares exactly two parameters, `SRC_REUSE` and `SRC_REUSE_FWD`,
+  both `bit`, both default 0, and forwards each unchanged to the `vpu` instance.
+  They carry the HXI source-reuse knobs into the hand-written VPU wrapper, which
+  a Chisel BlackBox can only reach as module parameters. No width or lane count
+  is a parameter. Every width and lane count
   is imported from `tt_cii_caracal_pkg` via `import tt_cii_caracal_pkg::*` in
   the module header (before the port list, so the ports may use the constants).
   A local parameter would be a second source of truth for a number the Chisel
@@ -312,7 +316,8 @@ from Tenstorrent Inc.
   ---- The VPU coprocessor ----
 
   //@req-spec-cii.c5
-  One `tt_vpu_cii_wrapper_top` instance, `vpu`, parameterized `#(.VLEN(CII_VLEN))`
+  One `tt_vpu_cii_wrapper_top` instance, `vpu`, parameterized `#(.VLEN(CII_VLEN),
+  .SRC_REUSE(SRC_REUSE), .SRC_REUSE_FWD(SRC_REUSE_FWD))`
   and connected `.clk(clk)`, `.reset_n(core_rst_n)`, `.cii_intf(ifc)`. Its
   `debug_wb_vec_valid` / `debug_wb_vec_wdata` / `debug_wb_vec_wmask` outputs are
   left UNCONNECTED on purpose: the cosim commit trace is driven from the BOOM

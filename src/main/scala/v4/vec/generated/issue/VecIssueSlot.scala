@@ -457,18 +457,6 @@ class VecIssueSlot(
     request := dgen_path.io.agen_request || dgen_path.io.dgen_request
 
     io.iss_uop := slot_uop
-    //@req-spec-cii.e3
-    // THE ISSUED UOP CARRIES THIS CYCLE'S RESOLVED BRANCH MASK, NOT THE REGISTER'S.
-    // `slot_uop.br_mask` is one b1 behind: a branch resolving THIS cycle is already
-    // out of `next_uop.br_mask` (that is `GetNewBrMask`), and the eligibility gate
-    // above reads exactly that, so the grant is correct -- but the uop handed to the
-    // consumer would still carry the stale bit. For the CII that is fatal on the
-    // spot: VecCiiIssue registers `io.iss.bits` verbatim into `alloc_br_mask`, and
-    // VecCiiFlush asserts it is 0 on every allocation. Measured on jacobi2d_bare,
-    // spmv_bare and spmv_small, which fire that assertion and nothing else.
-    // The grant-cycle kill half of the same contract is carried by `io.eligible`,
-    // which ANDs `!killed` for EVERY slot type (see its assignment): a uop b1 is killing
-    // this cycle is never granted, so dropping its bit here cannot hide a kill.
     io.iss_uop.br_mask := next_uop.br_mask
     io.iss_uop.fu_code(FC_AGEN) := dgen_path.io.iss_fu_code_agen
     io.iss_uop.fu_code(FC_DGEN) := dgen_path.io.iss_fu_code_dgen
@@ -558,18 +546,6 @@ class VecIssueSlot(
     }
 
     io.iss_uop := slot_uop
-    //@req-spec-cii.e3
-    // THE ISSUED UOP CARRIES THIS CYCLE'S RESOLVED BRANCH MASK, NOT THE REGISTER'S.
-    // `slot_uop.br_mask` is one b1 behind: a branch resolving THIS cycle is already
-    // out of `next_uop.br_mask` (that is `GetNewBrMask`), and the eligibility gate
-    // above reads exactly that, so the grant is correct -- but the uop handed to the
-    // consumer would still carry the stale bit. For the CII that is fatal on the
-    // spot: VecCiiIssue registers `io.iss.bits` verbatim into `alloc_br_mask`, and
-    // VecCiiFlush asserts it is 0 on every allocation. Measured on jacobi2d_bare,
-    // spmv_bare and spmv_small, which fire that assertion and nothing else.
-    // The grant-cycle kill half of the same contract is carried by `io.eligible`,
-    // which ANDs `!killed` for EVERY slot type (see its assignment): a uop b1 is killing
-    // this cycle is never granted, so dropping its bit here cannot hide a kill.
     io.iss_uop.br_mask := next_uop.br_mask
 
     next_uop.iw_issued := io.grant && !io.squash_grant
@@ -580,17 +556,8 @@ class VecIssueSlot(
       next_valid := rebusied
     }
 
-    // The CII queue's mirror of the load slot's `load_not_rdy`. Excluding the ALU
-    // slot from that probe was a mistake: `IsOlder(rob_idx, pnr, head)` appears in no
-    // other trace, so a CII op held by the PNR gate and one held by an operand look
-    // identical from outside. `pnr` here is the gate term ALONE -- read it against
-    // the operand columns to tell "waiting to become non-speculative" from "waiting
-    // for data".
     if (isAluSlot) {
-      // `pnr` is the OLD past-PNR term and `br` the one that now gates -- both are
-      // printed, and unconditionally, so an A/B arm and the default arm produce the
-      // same columns and the relaxation's effect is readable as the gap between them.
-      val pastPnr = if (pnrGate) IsOlder(slot_uop.rob_idx, io.rob_pnr_idx.get,
+      val pastPnr = if (pnrGate && !srcReuse) IsOlder(slot_uop.rob_idx, io.rob_pnr_idx.get,
         io.rob_head_idx.get) else true.B
       val brRdy   = (next_uop.br_mask === 0.U) && !killed
       when (slot_valid && !slot_uop.iw_issued && !(request && brRdy)) {
@@ -605,45 +572,9 @@ class VecIssueSlot(
       }
     }
 
-    //@req-spec-issue.g21
-    if (pnrGate) {
-      // ---- THE GATE IS BRANCH-RESOLUTION, NOT PAST-PNR ----
-      //
-      // The gate used to be `IsOlder(rob_idx, rob_pnr_idx, rob_head_idx)`: issue only
-      // once the op is older than the ROB's oldest UNSAFE entry. That is far stronger
-      // than what the CII actually needs, and the difference is the whole CII issue
-      // rate. `starts_unsafe` is `uses_ldq || (uses_stq && !is_fence) || is_br ||
-      // is_jalr`, so on a vector loop the PNR pointer is parked behind every in-flight
-      // vector load and store -- the ops the CII op is waiting for DATA from anyway --
-      // and the CII queue sits ~10 deep with operands ready and nothing to do.
-      //
-      // What the CII can and cannot survive is asymmetric, and only ONE of those four
-      // producers is on the wrong side of it:
-      //   - a ROB flush (exception, memory-ordering fail, load replay, any redirect
-      //     that goes through the ROB) IS recoverable: VecCiiFlush raises `kill_all`
-      //     on `rob_flush || rob_flush_kill`, every live tag is marked killed and
-      //     drained, and the drain watchdog proves it completes. LOADS, STORES and
-      //     EXCEPTIONS -- three of the four `starts_unsafe` producers -- can only
-      //     squash through that path, so they need no gate at all.
-      //   - a BRANCH MISPREDICT is NOT recoverable: b2 is a partial squash by
-      //     `br_mask` with no flush, so it never reaches `kill_all`, and an op already
-      //     handed to the coprocessor cannot be un-handed. VecCiiFlush encodes exactly
-      //     this as `alloc_br_mask === 0` on every allocation.
-      //
-      // So the gate is the mispredict condition ALONE: no unresolved older branch in
-      // this op's mask. Taken on `next_uop.br_mask` (`GetNewBrMask`) rather than the
-      // register, so a branch resolving in b1 this cycle frees the op the SAME cycle
-      // instead of one later, and ANDed with `killed` so the grant cycle cannot issue
-      // an op that b1 is simultaneously killing (the grant-cycle kill contract).
-      // VecCiiFlush's `alloc_br_mask === 0` assertion and VecIssueUnit's
-      // "eligible entry was killed by a branch" assertion both still hold by
-      // construction, unchanged.
-      //
-      // `+vec_strict_pnr=1` restores the old past-PNR term for A/B, and
-      // `+vec_no_pnr_gate=1` still drops the gate entirely. That last one is MEASURE
-      // ONLY and known to hang (axpy_bare, 2026-09-15: a mispredicted CII op wedges
-      // the pipeline after ~5.4k instructions) -- it is the direct evidence that the
-      // branch term is the one that must stay.
+    //@req-spec-srcreuse.c6
+    //@req-spec-srcreuse.d3
+    if (pnrGate && !srcReuse) {
       val strictPnr = PlusArg("vec_strict_pnr", 0,
         "A/B: restore the old past-PNR eligibility term on IQ_V_ALU",
         width = 1).orR
@@ -660,17 +591,6 @@ class VecIssueSlot(
   }
 
   io.request  := request
-  //@req-spec-cii.e3
-  //@req-spec-issue.g21
-  // NO SLOT MAY BE ELIGIBLE IN THE CYCLE b1 KILLS IT -- on EVERY slot type, not
-  // only the pnrGate arm's `brResolved`. `iss_uop.br_mask` is `next_uop.br_mask`
-  // (GetNewBrMask), which clears a bit on RESOLVE, mispredicted or not, so the
-  // grant-cycle uop no longer carries the bit that kills it and no downstream
-  // `IsKilledByBranch(..., iss.bits)` can see the kill; b1 is gone next cycle.
-  // Measured on canneal_bare (MegaBoomV4VectorWideConfig): the `vle32.v` at rob 16
-  // was granted from IQ_V_LOAD in the b1 cycle of the mispredicted loop branch
-  // (rob 8) with br_mask=0, survived the squash as a zombie, and its LCB
-  // group_done tripped `[rob] vec_clr_bsy naming an invalid entry`.
   io.eligible := eligible && !killed
 
   // ---- 8. Assertions ----

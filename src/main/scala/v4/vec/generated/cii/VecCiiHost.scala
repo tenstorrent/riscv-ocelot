@@ -19,6 +19,7 @@ package boom.v4.vec.generated.cii
 
 import chisel3._
 import chisel3.util._
+import chisel3.experimental.IntParam
 
 import org.chipsalliance.cde.config.Parameters
 
@@ -85,7 +86,9 @@ class TTCiiIO extends Bundle
 }
 
 //@req-spec-cii.c1
-class TTCii extends BlackBox with HasBlackBoxPath with HasBlackBoxResource
+class TTCii(srcReuse: Boolean, srcReuseFwd: Boolean) extends BlackBox(Map(
+  "SRC_REUSE"     -> IntParam(if (srcReuse) 1 else 0),
+  "SRC_REUSE_FWD" -> IntParam(if (srcReuseFwd) 1 else 0))) with HasBlackBoxPath with HasBlackBoxResource
 {
   val io = IO(new TTCiiIO)
 
@@ -209,6 +212,10 @@ class VecCiiHostIO(implicit p: Parameters) extends BoomBundle
   val rob_flush           = Input(Bool())
   val rob_flush_kill      = Input(Bool())
   val brupdate_mispredict = Input(Bool())
+
+  val br_resolve_mask    = if (srcReuse) Some(Input(UInt(maxBrCount.W))) else None
+  val br_mispredict_mask = if (srcReuse) Some(Input(UInt(maxBrCount.W))) else None
+  val cop_clear          = if (srcReuse) Some(Output(Bool())) else None
 }
 
 class VecCiiHost(implicit p: Parameters) extends BoomModule
@@ -257,7 +264,7 @@ class VecCiiHost(implicit p: Parameters) extends BoomModule
 
   val flush = Module(new VecCiiFlush(nTags = TtCiiCaracalPkg.CII_N_TAGS))
 
-  val coproc = Module(new TTCii)
+  val coproc = Module(new TTCii(srcReuse, srcReuseFwd))
 
   coproc.io.clk        := clock
   coproc.io.core_reset := reset.asBool
@@ -419,4 +426,11 @@ class VecCiiHost(implicit p: Parameters) extends BoomModule
   //@req-spec-cii.f43
   tags.io.kill_all := flush.io.kill_all
   done.io.kill_all := flush.io.kill_all
+
+  if (srcReuse) {
+    tags.io.alloc_br_mask.get        := iss.io.alloc_br_mask
+    tags.io.br_resolve_mask.get      := io.br_resolve_mask.get
+    tags.io.br_mispredict_mask.get   := io.br_mispredict_mask.get
+    io.cop_clear.get                 := tags.io.cop_clear.get
+  }
 }

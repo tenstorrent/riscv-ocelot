@@ -392,3 +392,10 @@ Phase R must check from the other side:
 - VecBeatExpander (store side) — slices per-element data out of a US `vLen` entry.
 - VecSquashUnit — recovers queue regions after a kill; DGEN only abandons.
 <|end_dependencies|>
+
+<|begin_delta|>
+DELTA (store data capture, spec-lsu.j20): VecDgen has one more output, `done` (Valid of the store's
+`stq_idx`), pulsed in the cycle the request retires (`retireZero || retireSsi || retireUs`), i.e. when its
+data half is fully enqueued. VecLsu forwards it to the LSU as `st_data_done`, which is what sets the STQ data
+bit, so a vector store commits only after its data is captured.
+<|end_delta|>

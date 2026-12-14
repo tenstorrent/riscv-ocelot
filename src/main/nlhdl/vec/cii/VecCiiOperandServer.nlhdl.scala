@@ -406,7 +406,9 @@ from Tenstorrent Inc.
   //@req-spec-cii.e13
   //@req-spec-cii.e14
   //@req-spec-cii.e15
-  When the lookup response has `killed` set, the beat is still POPPED and its
+  //@req-spec-srcreuse.e4
+  When the lookup response has `killed` set (by a flush, or with `srcReuse` by a
+  branch mispredict matching the tag's branch mask), the beat is still POPPED and its
   `req_credit` still returned, a don't-care Src-Data beat IS STILL RETURNED one
   cycle later with `valid` set, and NO VRF READ is performed. The read is
   suppressed by holding `vrf_read_addr(i)` at its previous value (the read

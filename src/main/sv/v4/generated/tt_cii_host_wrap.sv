@@ -24,7 +24,10 @@ from Tenstorrent Inc.
 
 module tt_cii_host_wrap
   import tt_cii_caracal_pkg::*;
-(
+#(
+  parameter bit SRC_REUSE     = 1'b0,
+  parameter bit SRC_REUSE_FWD = 1'b0
+) (
   //@req-spec-cii.c6
   input  logic                          clk,
   input  logic                          core_reset,
@@ -169,7 +172,9 @@ module tt_cii_host_wrap
 
   //@req-spec-cii.c5
   tt_vpu_cii_wrapper_top #(
-    .VLEN (CII_VLEN)
+    .VLEN          (CII_VLEN),
+    .SRC_REUSE     (SRC_REUSE),
+    .SRC_REUSE_FWD (SRC_REUSE_FWD)
   ) vpu (
     .clk                (clk),
     .reset_n             (core_rst_n),

@@ -286,6 +286,7 @@ from Tenstorrent Inc.
   //@req-spec-cii.e18
   //@req-spec-cii.e19
   //@req-spec-cii.e20
+  //@req-spec-srcreuse.e5
   Every effect above is qualified by `!killed_now`, where `killed_now =
   io.kill_all || io.wb_lookup.killed` — BOTH terms, because the registered
   `killed` bit is not readable until the cycle AFTER the flush and a beat can
@@ -305,6 +306,7 @@ from Tenstorrent Inc.
   ---- 6. Tag lifetime is identical for a killed tag ----
 
   //@req-spec-cii.e21
+  //@req-spec-srcreuse.e6
   A KILLED TAG IS FREED ON ITS (DROPPED) `last` BEAT, EXACTLY LIKE A LIVE ONE:
   `io.free_tag` is the one output NOT qualified by `killed_now`, and it is not
   qualified by `dst_kind` either. `killed` is idempotent — a second flush while

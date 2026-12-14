@@ -336,7 +336,12 @@ from Tenstorrent Inc.
   ---- 6. Killed-tag suppression ----
 
   //@req-spec-cii.e17
-  All three destination enables are suppressed when `io.wb_suppress` is set. That
+  //@req-spec-srcreuse.e5
+  //@req-spec-srcreuse.e7
+  All three destination enables are suppressed when `io.wb_suppress` is set. The
+  lookup's `killed` includes a branch-mispredict kill with `srcReuse`, so a late
+  Writeback of a branch-killed instruction is dropped by its tag here and never
+  placed, even after its destination PRN has been reallocated. That
   is the ONLY effect this module suppresses; the beat is still popped, still
   credited, and still presented on `io.beat` and `io.wb_beat`. Because that term is
   the OR of the table's registered `killed` bit AND VecCiiFlush's combinational

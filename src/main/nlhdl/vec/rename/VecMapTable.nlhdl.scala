@@ -93,6 +93,12 @@ from Tenstorrent Inc.
   discipline is `committed_ptr`. Gating it keeps `plWidth * maxGroupSize` dead read
   wires out of the vector instance.
 
+  `reuse` — Boolean, default false: build the source-reuse state, the hint
+  generation and their ports below. VecRenameSpace passes `srcReuse &&
+  exportMemberRdy`, so only the vector instance has it. Require `!reuse ||
+  maxGroupSize > 1`. With `reuse` false every item below marked "(reuse)" is ABSENT
+  and the module is bit-identical to the one without them.
+
   Derived: `lvregSz = max(log2Ceil(numArchRegs), 1)` for a row index, `emulSz =
   log2Ceil(maxGroupSize) + 1` for a member COUNT in 1..8. Snapshot depth and
   snapshot-write style are BOOM's existing `maxBrCount` and
@@ -150,6 +156,26 @@ from Tenstorrent Inc.
   Input(new BrUpdateInfo); only `b2.mispredict` and `b2.uop.br_tag` are read.
   `rollback` — Input(Bool()), the ROB's exception/flush pulse.
 
+  (reuse) Added fields, all `Bool` unless stated, on the bundles of the ports above;
+  VecMapReq, VecMapResp and VecRemapReq are declared in THIS file, not in
+  VecBundles, and VecBundles is not changed:
+    `map_reqs(w)` gains `hintable` — the lane is an HXI uop and is not shared,
+      combinational and independent of `dis_fire`; `claim` — `dis_fire(w) &&
+      hintable`; `clr_all` — `dis_fire(w)` and the lane is a shared HXI uop;
+      `uses_vs1`, `uses_vs2`, `uses_vs3` — the uop's `v_uses_vs1`/`v_uses_vs2`/
+      `v_uses_vs3`; `src1_emul` and `src2_emul` — `UInt(emulSz.W)`, the
+      register counts of the `vs1` and `vs2` source groups (VecRenameSpace derives
+      them per slot).
+    `map_reqs(w)` also gains trace-only `dbg_inst` (`UInt(32.W)`), `dbg_vlmul_sign`
+      (`Bool()`) and `dbg_vlmul_mag` (`UInt(2.W)`), read by nothing but the trace
+      lines below.
+    `remap_reqs(w)` gains `is_prod` — `hintable` and the uop's destination is a
+      vector register.
+    `map_resps(w)` gains `src_reuse_hint` — `UInt(ciiNumSrcSlots.W)`, bit order
+      `{VM, VS3/STALE_VD, VS2, VS1}`.
+  `cop_clear` — Input(Bool()) (reuse): clears every `cop` bit, see the recovery
+  paragraph.
+
   `vec_trace_en` is NOT a port: tracing reads the `vecTrace` plusarg through the
   shared VecTrace package.
   <|end_ports|>
@@ -158,6 +184,7 @@ from Tenstorrent Inc.
   ---- State ----
 
   //@req-spec-rename.d7
+  (With `reuse` the statement scopes to the PRN map; the reuse arrays are separate.)
   `map_table` is a `Reg` of `numArchRegs` entries, each `pregSz` wide: ONE PRN PER
   ARCHITECTURAL VREG and nothing else — no per-entry group size, no base+count
   descriptor, no validity bit, no LMUL tag. `com_map_table` is a second array of
@@ -346,6 +373,109 @@ from Tenstorrent Inc.
   rollback; a per-ARN table has none to reconstruct, so it would be pure area plus a
   second, rarely exercised recovery path.
 
+  ---- Source-reuse state and hint generation (reuse) ----
+
+  //@req-spec-srcreuse.b1
+  //@req-spec-srcreuse.b2
+  //@req-spec-srcreuse.b3
+  //@req-spec-srcreuse.b4
+  The hint is generated here, at rename, in program order. Two more arrays sit
+  BESIDE `map_table` and never inside it: `cop_table`, `used_table`, each
+  `RegInit(VecInit(Seq.fill(numArchRegs)(false.B)))`. `cop(a)` — the most recent
+  producer of architectural register `a` is an HXI uop with a vector destination.
+  `used(a)` — a hinted consumer has already claimed the cached copy of `a`. The PRN
+  read path above is not touched, and the "one PRN per architectural vreg and
+  nothing else" statement scopes to the PRN map. There is no `com_cop_table`: the
+  committed table holds no reuse state (b7 below).
+
+  //@req-spec-srcreuse.b16
+  Beside `remap_table`, build `reuse_table`, a `Wire(Vec(plWidth + 1, ...))` of
+  `{cop: Vec(numArchRegs, Bool), used: Vec(numArchRegs, Bool)}`, entry 0 the
+  registers and entry `k + 1` the state after lane `k`, from the same `scanLeft`
+  shape as `remap_table`. Lane `i` reads state `i`, so it sees every update of the
+  older lanes of its bundle; lane `i`'s update produces state `i + 1`.
+
+  //@req-spec-srcreuse.b12
+  //@req-spec-srcreuse.a6
+  //@req-spec-srcreuse.a8
+  //@req-spec-srcreuse.a9
+  //@req-spec-srcreuse.h1
+  //@req-spec-srcreuse.h2
+  Hint, per lane `i`, from state `i`: let `elig(r) = cop(r) && !used(r)`. A source
+  group `g` with base `b` is qualified when `elig(b + m)` holds for every
+  `m < n`, where `n` is `src1_emul` for the `vs1` group, `src2_emul` for the `vs2`
+  group and `emul` for the `lvd` group; build it like the group read, as an AND over the aligned chunks of 2,
+  4 and 8 rows muxed by `emul`, never a per-member dynamic add. Then
+    `hint(0) = hintable && uses_vs1 && qualified(lvs1, src1_emul)`
+    `hint(1) = hintable && uses_vs2 && qualified(lvs2, src2_emul)`
+    `hint(2) = hintable && uses_vs3 && qualified(lvd)`
+  and `src_reuse_hint(i) = Cat(0.U(1.W), hint(2), hint(1), hint(0))`. Slot 2 names
+  the `lvd` group: it is the third source and the old destination of the same
+  instruction, which is the `lvd` group in both roles. Two slots naming the same
+  architectural register are both hinted, because all three are computed from
+  state `i` before this lane's own claim. There is no scalar slot and no mask slot.
+
+  //@req-spec-srcreuse.a4
+  The mask operand `lvm` has no hint bit: bit 3 is the constant 0 and `lvm` never
+  claims `used`.
+
+  //@req-spec-srcreuse.b17
+  //@req-spec-srcreuse.b23
+  //@req-spec-srcreuse.b25
+  //@req-spec-srcreuse.b18
+  `hintable` false — a vector load or store, any non-HXI uop, or a shared HXI uop —
+  gives hint 0 and `claim` false, so such a lane never hints and never sets
+  `used`.
+
+  //@req-spec-srcreuse.b13
+  //@req-spec-srcreuse.b14
+  //@req-spec-srcreuse.b15
+  //@req-spec-srcreuse.a7
+  //@req-spec-srcreuse.h12
+  Lane `k`'s update from state `k` to `k + 1`, in this order:
+    1. when `claim(k)`, set `used` on every row of every group whose `hint(s)` is
+       set, for `m < n` as above, with `n` the slot's own count (`src1_emul` for
+       `vs1`, `src2_emul` for `vs2`, `emul` for `lvd`) and on no other row;
+    2. when `clr_all(k)`, clear every `cop` bit;
+    3. when `remap_reqs(k).valid`, on rows `lvd .. lvd + emul - 1`: `cop :=
+       is_prod`, `used := false`.
+  Claim, clear and producer writes all hold only for a lane that fires: `claim` and
+  `clr_all` carry `dis_fire`, and `remap_reqs(k).valid` is already
+  `ren2_alloc_fire(k) && needs_pvdest(k)`. A lane that does not dispatch changes
+  nothing, because rename retries it and a claim burned on a lane that fails to
+  dispatch would be lost.
+
+  //@req-spec-srcreuse.b9
+  //@req-spec-srcreuse.b10
+  //@req-spec-srcreuse.b11
+  //@req-spec-srcreuse.b19
+  //@req-spec-srcreuse.b24
+  Step 3 gives every vector writer a defined effect: an HXI uop with a vector
+  destination sets `cop` and clears `used` on its destination group; any other
+  vector writer, `is_prod` false, writes `cop` false on its group. An HXI uop with
+  a scalar destination has `remap_reqs.valid` false and so leaves `cop` alone. A
+  shared HXI uop clears every `cop` bit in step 2 and takes no part in step 1.
+
+  //@req-spec-srcreuse.b5
+  Snapshots: `cop_snapshots` and `used_snapshots`, each
+  `Reg(Vec(maxBrCount, Vec(numArchRegs, Bool())))`, written on the same
+  `ren_br_tags(i).valid` event as `br_snapshots` with `reuse_table(i)`, which holds
+  the updates of the older lanes of the bundle, and with the same
+  `enableSuperscalarSnapshots` handling both ways.
+
+  //@req-spec-srcreuse.b6
+  //@req-spec-srcreuse.b7
+  //@req-spec-srcreuse.b8
+  //@req-spec-srcreuse.b22
+  Recovery, with the same priority order as the PRN map: on
+  `brupdate.b2.mispredict`, `cop := cop_snapshots(b2.uop.br_tag)` and `used :=
+  used_snapshots(b2.uop.br_tag)`; else on `rollback`, `cop := all false` and `used
+  := all false`; else the normal advance `reuse_table(plWidth)`. After whichever arm
+  applied, `cop_clear` forces every `cop` bit false in the same cycle: it overrides
+  the restore and the advance alike. A wrong-path claim of `used` vanishes with the
+  restore, and nothing is un-read in the VPU because a hinted read does not destroy
+  the cached value. The committed table holds no reuse bits.
+
   ---- The structures that are deliberately absent ----
 
   //@req-spec-rename.d10
@@ -392,6 +522,14 @@ from Tenstorrent Inc.
   fired and the `br_tag`. The recovery line matters most: a mapping that survived a
   mispredict it should not have is invisible in a waveform until many cycles later,
   in another module.
+
+  When `reuse`, also emit `VecTrace.traceStruct` lines gated like the others:
+  "reuse" per lane with `claim || clr_all || remap_reqs(k).valid`, keys `lane`,
+  `inst`, `vlmul_sign`, `vlmul_mag`, `vemul`, `src1emul`, `src2emul`, `uses1`, `uses2`, `uses3`, `lvd`,
+  `lvs1`, `lvs2`, `hintable`, `claim`, `clr_all`, `isprod`, `remap`, `hint`, `cop`,
+  `used` (the last two the packed state the lane sees before its own update);
+  "reuse_snap" per branch-snapshot write with `tag`, `cop`, `used`; "reuse_restore"
+  with `kind` (0 mispredict restore, 1 rollback clear, 2 `cop_clear`) and `tag`.
   <|end_logic|>
 
 <|end_module|>
@@ -423,8 +561,8 @@ is the price of single-cycle branch recovery.
 <|begin_dependencies|>
 VectorParams — `numVecPhysRegisters`, `numVlPhysRegisters`, `maxMembers` and the
 derived `vecPregSz`/`vlPregSz`. Every width here derives from these.
-VecBundles — `VecMapReq`, `VecMapResp` and `VecRemapReq` are declared there, not
-here, because each is a contract with VecRenameSpace on the other side.
+VecBundles — not a dependency of the map bundles: `VecMapReq`, `VecMapResp` and
+`VecRemapReq` are declared in this file, and VecBundles is not changed.
 VecTrace — the guarded `trace`/`tracePrn` helpers.
 
 Binds to baseline BOOM declarations without modifying them: `BrUpdateInfo` and

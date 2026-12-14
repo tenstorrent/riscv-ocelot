@@ -415,6 +415,19 @@ reqs:
       amendment states the store half explicitly because the four-step deadlock argument in
       this section depends on it and does NOT apply to loads.
 
+  - id: spec-lsu.b20
+    kind: function
+    statement: >
+      A vector store's surplus-release trim must rebase the element queue's allocation tail to the reservation's trimmed tail.
+    source:
+      file: docs_caracal/src/loadstore.rst
+      anchor: ssi-queues
+      heading: "Strided, Segmented, Indexed Queue"
+      quote: >
+        A surplus trim keeps the queue and the reservation equal.
+    notes: >
+      release_tail_valid/release_tail of VecQueueReservation wired to each queue's resv.release_tail in VecLsu; previously tied off, claim exceeded avail (lavaMD).
+
   - id: spec-lsu.b14
     kind: function
     statement: >
@@ -1438,6 +1451,7 @@ reqs:
 
   # --- i: squash by pointer rollback ------------------------------------------
 
+
   - id: spec-lsu.i1
     kind: function
     statement: >
@@ -1710,7 +1724,65 @@ reqs:
         Identical to scalar stores other than draining address and data from the dedicated
         vector queues and the pre-commit translation of the whole active element range.
 
-  # --- k: memory subsystem and the bandwidth ceiling --------------------------
+  - id: spec-lsu.j12
+    kind: function
+    statement: >
+      Pass 1 of a unit-stride store range must not wait for the pass 2 of an older range.
+    source:
+      file: docs_caracal/src/loadstore.rst
+      anchor: vec-store-algo
+      heading: "Vector Stores Algorithm"
+      quote: >
+        Pass 1 of a range must not wait for the pass 2 of an older range: a pass-1 pointer runs ahead of the
+        pass-2 pointer over the retained entries of ``st_US_ADDR_Q``
+
+  - id: spec-lsu.j13
+    kind: function
+    statement: >
+      Unit-stride store pass 2 must remain strictly in program order, one range at a time, and must be the only pass that writes the D$ or pops an entry.
+    source:
+      file: docs_caracal/src/loadstore.rst
+      anchor: vec-store-algo
+      heading: "Vector Stores Algorithm"
+      quote: >
+        Pass 2 stays strictly in program order, one range at a time, and is the only pass that writes the D$ or pops an entry.
+
+  - id: spec-lsu.j14
+    kind: function
+    statement: >
+      A range's pass 2 must begin only once its own pass 1 is complete and the store has committed.
+    source:
+      file: docs_caracal/src/loadstore.rst
+      anchor: vec-store-algo
+      heading: "Vector Stores Algorithm"
+      quote: >
+        A range's
+        pass 2 may begin only once its own pass 1 is complete and the store has committed.
+
+  - id: spec-lsu.j15
+    kind: function
+    statement: >
+      The pass-1 pointer must never run past the reservation tail, and a squash must rewind it to the tail.
+    source:
+      file: docs_caracal/src/loadstore.rst
+      anchor: vec-store-algo
+      heading: "Vector Stores Algorithm"
+      quote: >
+        The pass-1
+        pointer never runs past the reservation tail, and a squash rewinds it to the tail.
+
+  - id: spec-lsu.j16
+    kind: function
+    statement: >
+      Pass 1 must be abandoned by any flush or kill of its store, and a committed store's pass 2 must never be abandoned by a flush.
+    source:
+      file: docs_caracal/src/loadstore.rst
+      anchor: vec-store-algo
+      heading: "Vector Stores Algorithm"
+      quote: >
+        Pass 1 is
+        pre-commit and is abandoned by any flush or kill of its store; a committed store's pass 2 is
+        never abandoned by a flush.
 
   - id: spec-lsu.k1
     kind: structure
@@ -2255,7 +2327,7 @@ coverage:
     reqs: [spec-lsu.b1, spec-lsu.b2, spec-lsu.b3, spec-lsu.b4, spec-lsu.b5, spec-lsu.b6,
            spec-lsu.b7, spec-lsu.b8, spec-lsu.b9, spec-lsu.b10, spec-lsu.b11,
            spec-lsu.b14, spec-lsu.b15, spec-lsu.b16, spec-lsu.b17,
-           spec-lsu.b18, spec-lsu.b19]
+           spec-lsu.b18, spec-lsu.b19, spec-lsu.b20]
 
   - file: docs_caracal/src/loadstore.rst
     heading: "Unit-Strided Queue"
@@ -2311,7 +2383,8 @@ coverage:
   - file: docs_caracal/src/loadstore.rst
     heading: "Vector Stores Algorithm"
     anchor: vec-store-algo
-    reqs: [spec-lsu.j6, spec-lsu.j7, spec-lsu.j8, spec-lsu.j9, spec-lsu.j10, spec-lsu.j11]
+    reqs: [spec-lsu.j6, spec-lsu.j7, spec-lsu.j8, spec-lsu.j9, spec-lsu.j10, spec-lsu.j11,
+           spec-lsu.j12, spec-lsu.j13, spec-lsu.j14, spec-lsu.j15, spec-lsu.j16]
 
   - file: docs_caracal/src/loadstore.rst
     heading: "Memory SubSystem"
@@ -2409,6 +2482,62 @@ retired:
       load vAGEN's mask-derived element cursor instead of evaluating the active-element mask
       itself, removing the second mask evaluation on the load path. The bitmap is now bounded by
       the AGEN-selected active-element set. Superseded by spec-lsu.e20.
+
+  - id: spec-lsu.j17
+    kind: function
+    statement: >
+      The store write pass must not carry the LCAM duty; pass 1 owns it.
+    source:
+      file: docs_caracal/src/loadstore.rst
+      anchor: vec-order-gate
+      heading: "Vector Load Ordering Gate and Late Kill"
+      quote: >
+        A vector store's STQ data bit means its data has been captured.
+
+  - id: spec-lsu.j18
+    kind: function
+    statement: >
+      A committed store's LCAM-duty latch must survive a flush that does not kill the store.
+    source:
+      file: docs_caracal/src/loadstore.rst
+      anchor: vec-order-gate
+      heading: "Vector Load Ordering Gate and Late Kill"
+      quote: >
+        A vector store's STQ data bit means its data has been captured.
+
+  - id: spec-lsu.j19
+    kind: function
+    statement: >
+      The LCAM duty latches must not carry a squashed op's identity into a re-allocated queue index.
+    source:
+      file: docs_caracal/src/loadstore.rst
+      anchor: vec-order-gate
+      heading: "Vector Load Ordering Gate and Late Kill"
+      quote: >
+        A killed or nacked beat is replayed and presents its whole range again.
+
+  - id: spec-lsu.j20
+    kind: function
+    statement: >
+      A vector store's STQ data bit must be set only when its data half is fully enqueued, so a committed vector store never has DGEN in flight.
+    source:
+      file: docs_caracal/src/loadstore.rst
+      anchor: vec-order-gate
+      heading: "Vector Load Ordering Gate and Late Kill"
+      quote: >
+        The ROB busy clear, and so
+        commit, of a vector store waits for its data half to be fully enqueued into ``st_*_DATA_Q``.
+
+  - id: spec-lsu.j21
+    kind: function
+    statement: >
+      A beat killed at s1 must back off before replaying.
+    source:
+      file: docs_caracal/src/loadstore.rst
+      anchor: vec-order-gate
+      heading: "Vector Load Ordering Gate and Late Kill"
+      quote: >
+        a beat killed at s1 backs off before replaying.
 
 # All four open questions recorded against this family were resolved on 2026-07-31 and the
 # specs were amended accordingly:

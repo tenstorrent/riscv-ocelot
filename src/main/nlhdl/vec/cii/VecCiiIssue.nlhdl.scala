@@ -136,9 +136,12 @@ from Tenstorrent Inc.
 
   `alloc_br_mask` — `Output(UInt(maxBrCount.W))`, and `alloc_flush_on_commit` —
   `Output(Bool())`: the granted uop's `br_mask` and `flush_on_commit`, taken from
-  `s1_uop` and therefore valid in the SAME cycle as `tag_alloc`. They exist solely
-  to feed VecCiiFlush's two allocation-time assertions (cii.e3/e4 and cii.e11) and
-  no functional path reads either one.
+  `s1_uop` and therefore valid in the SAME cycle as `tag_alloc`. With `srcReuse`
+  false they exist solely to feed VecCiiFlush's allocation-time assertions
+  (`alloc_br_mask === 0` and cii.e11) and no functional path reads either one.
+  With `srcReuse` true `alloc_br_mask` is ALSO functional: VecCiiHost routes it to
+  VecCiiTagTable's `alloc_br_mask`, which stores it as the tag's branch mask and
+  sets the branch's `br_dirty` bit. `alloc_flush_on_commit` stays assertion-only.
 
   ===> THEY MUST COME FROM `s1_uop`, NOT FROM `io.iss.bits`, AND THEY MUST NOT BE
        TIED OFF. VecCiiFlush's dependency section already names this module as
@@ -358,12 +361,21 @@ from Tenstorrent Inc.
   CSRs and are adjacent in the packet, so a swap is a plausible mis-wiring that no
   width check would catch.
 
-  //@req-spec-cii.k11
+  //@req-spec-srcreuse.a1
+  //@req-spec-srcreuse.a2
+  //@req-spec-srcreuse.a4
+  //@req-spec-srcreuse.b21
+  `src_reuse_hint` (the `instr_src_valid` hint, `numSrcSlots` = 4 bits) is driven
+  from the granted uop. With `srcReuse` true it is `Cat(0.U(1.W),
+  s1_uop.src_reuse_hint.get(2, 0))`, sampled from `s1_uop` in the same stage as
+  `insn`, in the order `{VM, VS3/STALE_VD, VS2, VS1}`: bit `n` applies to
+  Src-Request lane `n`, and the VM bit is forced to zero here whatever the uop
+  carries. With `srcReuse` false the field is driven to zero. No other term enters
+  it: not the credit, not the tag, not a register number.
+
   //@req-spec-cii.d9
   //@req-spec-cii.d10
-  `src_reuse` (the `instr_src_valid` hint, `numSrcSlots` bits) is driven to ZERO
-  on every source: the VPU ignores it and re-pulls every operand, and honouring it
-  to elide redundant pulls is a later optimisation. Everything above travels PER
+  Everything above travels PER
   INSTRUCTION in this packet — there is NO serializing VCONFIG CSR write and no
   configuration path of any other kind. That is not tidiness: out-of-band
   configuration would impose program-order issue on the CII, which is exactly the
@@ -518,6 +530,7 @@ from Tenstorrent Inc.
   adding no logic any functional path reads: `VecTrace.traceTag` per emitted packet
   with `rob_idx`, `tag`, `vl`, the packed `vtype`, `vstart` and the credit count —
   the line that makes a Whisper divergence attributable to a specific packet field
+  (when `srcReuse`, also the packet's `src_reuse_hint` as `hint`)
   — and one whenever `iss_credits` reaches zero, the evidence for whether credit
   depth or VPU latency limits throughput. Assert also that a granted uop has
   `is_vec` set and `iq_type` naming `IQ_V_ALU`. Every assertion here is
@@ -555,7 +568,7 @@ MicroOp — the grant payload. Reads `debug_inst`, `inst`, `vconfig`, `pvl_src`
 (the READ-side VL PRN — never `pvl`, see the `vl` field note above), `pvdest`,
 `pvtmp`, `stale_pvdest`, `pvs1`, `pvs2`, `pvs3`, `pvm`, `v_emul`, `is_vec`,
 `is_shared`, `uses_stq`, `iq_type`, `prs1`, the `*_rtype` fields, `pdst`,
-`rob_idx`; writes none. `pvtmp` and `uses_stq` are read for ONE purpose, the
+`rob_idx`, and with `srcReuse` `src_reuse_hint`; writes none. `pvtmp` and `uses_stq` are read for ONE purpose, the
 destination-group mux of the side-table entry.
 
 VecBundles — `CiiIssueReq` (the packet) and `VecCiiTagEntry` (the entry payload).
@@ -566,9 +579,9 @@ VecCiiComplete and VecCiiFlush, so it belongs there; Phase R should add it
 unchanged.
 WIDTH DISAGREEMENT, also for Phase R: VecBundles gives `CiiIssueReq` a 3-bit
 `src_reuse_hint` while the frozen package types `instr_src_valid` as
-`CII_NUM_SRC_SLOTS` = 4 bits. The SV is authoritative and this module drives
-zero either way, but the flat BlackBox port must match exactly or the whole
-issue payload shifts.
+`CII_NUM_SRC_SLOTS` = 4 bits. The SV is authoritative: this module drives
+four bits, and the flat BlackBox port must match exactly or the whole issue
+payload shifts.
 
 VectorParams — `ciiTagBits`, `maxMembers`, `vecVLSz`, `vecPregSz`, `vlPregSz`,
 and the mirrors of `CII_N_TAGS` / `CII_N_ISS_CREDITS` / `CII_NUM_INST_ISSUE` /

@@ -296,6 +296,17 @@ from Tenstorrent Inc.
   one bit rather than the `BrUpdateInfo` bundle so it cannot quietly grow into a
   kill term. No field of `rob.io.flush.bits` is a port of this node.
 
+  ---- Branch kill and cop clear (srcReuse only) ----
+
+  `io.br_resolve_mask`, `io.br_mispredict_mask` — `Input(UInt(maxBrCount.W))`
+  each, from `vec_pipeline_io`: `brupdate.b1.resolve_mask` and
+  `brupdate.b1.mispredict_mask`, unregistered. Both go to `tags` and nowhere else.
+  `io.cop_clear` — `Output(Bool())`: `tags.cop_clear`, forwarded unmodified to
+  `vec_pipeline_io`, which routes it to the vector map table. `tags.alloc_br_mask`
+  is driven from `iss.alloc_br_mask`. With `srcReuse` false these ports and wires
+  are absent. `io.brupdate_mispredict` stays assertion-only and is not replaced by
+  the masks.
+
   ---- The flat BlackBox bundle (internal, and a hard contract) ----
 
   //@req-spec-cii.c3
@@ -325,8 +336,8 @@ from Tenstorrent Inc.
 
   `iss_hint` is `CII_NUM_SRC_SLOTS` = 4 bits, NOT 3. VecBundles gives
   `CiiIssueReq.src_reuse_hint` 3 bits; the SV type `cii_caracal_frwd_hint_t` is 4
-  and the SV is authoritative. This node drives zero either way, but the flat port
-  must match exactly or the whole Issue payload shifts by a bit.
+  and the SV is authoritative. `iss` drives it from the granted uop (zero with `srcReuse` false), and the flat
+  port must match exactly or the whole Issue payload shifts by a bit.
   <|end_ports|>
 
   <|begin_logic|>
@@ -380,6 +391,11 @@ from Tenstorrent Inc.
   exactly one of the two methods: `HasBlackBoxPath` gives `addPath` and
   `HasBlackBoxResource` gives `addResource`. Mixing in only the first is a
   `not found: value addResource` compile error, which is how this was found.
+
+  The `TTCii` BlackBox takes two constructor Booleans, `srcReuse` and `srcReuseFwd`,
+  and passes them as the Verilog parameters `SRC_REUSE` and `SRC_REUSE_FWD`
+  (`IntParam`, 1 or 0) through `BlackBox(Map(...))`. `VecCiiHost` constructs it with
+  its `srcReuse` and `srcReuseFwd` knobs.
 
   ===> `addPath` BINDS ONE FILE AND DOES NOT RECURSE A DIRECTORY. An earlier
        revision of this paragraph said "the VPU subtree ROOTED AT
@@ -672,11 +688,16 @@ from Tenstorrent Inc.
   and no re-execution exist on the SV side, and this node provides no port toward
   them. The three functions live on the host instead — rename in `VecRenameSpace`,
   wakeup in the VECTOR group-done network `done` drives, and recovery in the
-  drain-and-discard contract of part 8 — which is what the past-PNR issue gate on
-  `IQ_V_ALU` buys. Consistent with that, the SV stack has NO KILL LINE and none is
-  being added.
+  drain-and-discard contract of part 8 — which is what the host-owned kill contract buys.
+  Consistent with that, the SV stack has NO KILL LINE and none is being added.
 
   ---- 8. The kill path, split four ways, and every part holds ----
+
+  With `srcReuse` the kill state `tag_killed` also gains a per-tag branch-mask set
+  inside `tags` (VecCiiTagTable part 6b), and `tags`' lookup responses carry the
+  same-cycle branch term in `killed`. `opnd`, `wb` and `done` read `killed` from
+  their lookups exactly as for a flush, so a branch-killed tag is drained, dropped
+  and freed on its `last` beat by the unchanged paths below.
 
   `flush` (VecCiiFlush) exports exactly one functional bit, `kill_all`,
   combinational from `io.rob_flush || io.rob_flush_kill` — both terms of the SAME

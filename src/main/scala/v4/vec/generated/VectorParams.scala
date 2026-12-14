@@ -91,7 +91,14 @@ case class VectorParams(
   // sets this false. Defaults TRUE because an unchecked vector register file let a
   // broken vmv.v.i pass as green, and a verification facility that is off unless
   // someone remembers to enable it is the defect this closes.
-  enableVecCosimCheck: Boolean = true
+  enableVecCosimCheck: Boolean = true,
+
+
+  srcReuse: Boolean = false,
+
+  srcReusePreReady: Boolean = false,
+
+  srcReuseFwd: Boolean = false
 )
 {
   // ---- Elaboration-time requires that depend only on this class's own fields ----
@@ -105,6 +112,11 @@ case class VectorParams(
   require(ssiQueueEntries >= vLen,
     s"ssiQueueEntries ($ssiQueueEntries) must be >= vLen ($vLen): every element-granular " +
     "queue must hold at least vLen elements, or the machine can deadlock on a wide masked store")
+
+  require(!srcReusePreReady || srcReuse,
+    "srcReusePreReady requires srcReuse")
+  require(!srcReuseFwd || srcReuse,
+    "srcReuseFwd requires srcReuse")
 
   require(dcacheArbiterMode == "single" || dcacheArbiterMode == "dual-dynamic",
     s"""dcacheArbiterMode ("$dcacheArbiterMode") must be "single" or "dual-dynamic"""")

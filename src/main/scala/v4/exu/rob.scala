@@ -1040,7 +1040,11 @@ class Rob(
     val safe_to_inc = rob_state === s_normal || rob_state === s_wait_till_empty
     val do_inc_row = !rob_pnr_unsafe.reduce(_||_) && !(rob_pnr === rob_tail && !io.brupdate.b2.mispredict)
     when (rob_state === s_rollback) {
-      assert(rob_pnr === rob_head)
+      //@req-spec-rob.g17
+      // A mem-ordering failure (including a VECTOR load failed by a later older-store search) is flagged
+      // on a row the PNR may already have passed (the failing load was marked safe at its own search).
+      // The exception flushes everything younger, so the PNR simply falls back to the head here.
+      rob_pnr     := rob_head
       rob_pnr_lsb := 0.U
     } .elsewhen (empty && io.enq_valids.asUInt =/= 0.U) {
       // Unforunately for us, the ROB does not use its entries in monotonically

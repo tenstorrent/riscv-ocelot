@@ -155,6 +155,9 @@ from Tenstorrent Inc.
   pointing here. All three are `usingRVV`-gated, so a vectors-off build is
   unaffected and gate (f) is untouched.
 
+  0. Re-export `srcReuse`, `srcReusePreReady` and `srcReuseFwd` from `vectorParams`,
+  like the other re-exported vector knobs.
+
   1. Derive `numVlWakeupPorts = aluWidth + 1` on the trait — a per-ALU vset
      writeback plus the vleff trim (decision D8, replicate rather than
      arbitrate). It is DERIVED here, never a `VectorParams` field: making it a

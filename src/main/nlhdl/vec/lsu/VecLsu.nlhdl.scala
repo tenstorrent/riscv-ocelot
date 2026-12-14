@@ -124,9 +124,10 @@ glossary.rst `glossary-terms`.
   `isStore` is stated explicitly on all six (it has no default, deliberately);
   `hasXlatePass` is true on `st_SSI_ADDR_Q` and `st_US_ADDR_Q` only.
 
-  `nKillClients` = 5 — NOT the child's default of 8 — and the ORDER IS FIXED
+  `nKillClients` = 6 — NOT the child's default of 8 — and the ORDER IS FIXED
   because `kill_uop` and `kill` are positionally paired: 0 `ld_msk`, 1 `st_msk`,
-  2 `ld_beat`, 3 `st_beat`, 4 `gcopy`. Those are exactly the children that expect
+  2 `ld_beat`, 3 `st_beat`, 4 `gcopy`, 5 `st_p1_beat` (the pass-1 head; slot 3 is
+  the pass-2 head). Those are exactly the children that expect
   a RESOLVED kill `Bool` "from the parent". `ld_elem_agen`, `st_elem_agen`,
   `ld_range_agen`, `st_range_agen`, `dgen` and `st_opnd`/`ld_opnd` take
   `brupdate`/`rob_flush` directly and evaluate BOOM's `IsKilledByBranch`
@@ -353,13 +354,18 @@ glossary.rst `glossary-terms`.
   clears it and ask whether an abandoned range reaches that event. Current
   enumeration:
     - load US cursor — completion (retire) + abandonment (flush/kill). CORRECT.
-    - store US cursor — `us_pop`, pass-1-complete promotion, + abandonment. CORRECT.
-    - store US write-pass — `us_pop` + abandonment, the latter GATED on the entry
-      not having committed. CORRECT, and the gate is load-bearing: a committed
-      store's write pass is POST-COMMIT and must never be abandoned by a flush, or
-      the fix trades lost bytes for a lost committed store, which is worse.
-    - load/store LCAM done-records — flush/kill, already present (the store's also
-      gated on the write pass, for the same post-commit reason).
+    - store US pass-1 cursor (`stUsP1Cursor`) — pass-1-complete (advances the
+      pass-1 pointer) + abandonment by ANY flush/kill, ungated: pass 1 is wholly
+      pre-commit. CORRECT.
+    - store US pass-2 cursor (`stUsP2Cursor`) — `us_pop` only. It advances only
+      for a committed head and a committed store is never killed, so it needs NO
+      abandonment term; the old `!stUsCommitted`-gated reset is DELETED, not
+      moved. (The post-commit never-abandon rule is thereby structural.)
+    - store US pass-1 pointer / ahead count — squash clamp to `resv.tail`
+      (section 5). Replaces the old `stUsWritePass` flag, which no longer exists.
+    - load LCAM done-record — flush/kill, already present. Store LCAM
+      done-record — flush/kill UNGATED (only pass 1 ever carries the duty, and
+      pass 1 is pre-commit; the old `!write_pass` gate is deleted).
     - **load US drain pointer — WAS the unchecked row above, and it was BROKEN.
       Now fixed.** The assumption it rested on — "the queue's squash rewinds the
       tail to the matching position" — is true of the TAIL and false of the
@@ -1769,9 +1775,107 @@ glossary.rst `glossary-terms`.
 
   A US STORE RUNS TWO PASSES OVER THE SAME RETAINED RANGE ENTRY, and this module
   owns the transition. Pass 1 is pre-commit TLB + LCAM; pass 2, entered when the
-  STQ entry's committed flag rises, is TLB + D$. This module RESETS the entry's
-  element cursor between the passes and drives `is_write_pass` from the committed
-  flag; `st_beat` only ever advances a cursor and holds no notion of commit. THE
+  STQ entry's committed flag rises, is D$ only. The two passes are DECOUPLED
+  ACROSS RANGES (below); `st_beat` only ever advances a cursor and holds no
+  notion of commit.
+
+  //@req-spec-lsu.j12
+  //@req-spec-lsu.j13
+  //@req-spec-lsu.j14
+  //@req-spec-lsu.j15
+  //@req-spec-lsu.j16
+  ---- 5a. US store pass decoupling: two pointers, two expanders ----
+  The single `stUsDrainPtr` / `stUsWritePass` pair is REPLACED. Pass 1 of range
+  N+1 used to wait for pass 2 of range N to pop (measured 13.7 cycles/store:
+  2.5 hand-off + 5-6 dead commit latency + write). The state is now:
+    `stUsP2Ptr`   — the old drain pointer; advances ONLY at pass-2 `us_pop`.
+    `stUsP1Ptr`   — pass-1 pointer, runs ahead of `stUsP2Ptr`.
+    `stUsAhead`   — `ptrW+1` bits: ranges whose pass 1 is COMPLETE and that
+                    have not popped, i.e. `stUsP1Ptr == stUsP2Ptr + stUsAhead`.
+                    A count, not a pointer compare, so full and empty never alias.
+    `stUsP1Cursor`, `stUsP2Cursor` — one cursor per pass; `stUsWritePass` is
+                    deleted (a pass is now identified by WHICH expander runs it).
+  Two VecBeatExpander instances, both `isStore = true`:
+    `st_beat`    — pass 2 for US (`us_head` = entry at `stUsP2Ptr`, read on
+                   `st_US_ADDR_Q.rd(0)`) AND the whole SSI path, unchanged. For
+                   a US head `is_write_pass` is TRUE and `us_head.valid` additionally
+                   requires `stUsAhead =/= 0` and the head's committed flag
+                   (`EntryValidFromAge(stq_head, stq_commit_head, ...)`). The SSI
+                   mux at the old `is_write_pass := Mux(stUsStagedValid, ..)` keeps
+                   its shape. This instance owns `us_pop`, `st_us_data_pop`,
+                   `stUsDataMemberPtr` and `st_US_DATA_Q.rd(0)` (valid when the
+                   pass-2 head is valid).
+    `st_p1_beat` — `nLanes = 1`, pass 1 only: `us_head` = entry at `stUsP1Ptr`
+                   read on the previously unused `st_US_ADDR_Q.rd(1)` with the same
+                   "ptr stable across a cycle && filled" test as `rd(0)`;
+                   `is_write_pass` tied false, `ssi_head` tied invalid,
+                   `st_us_data` tied invalid, `stop` false, `kill = squash.kill(5)`.
+                   `us_pop`/`st_us_data_pop` are write-pass-qualified in the
+                   expander, so they are constant low here; the pass-1-complete
+                   detection stays in this module exactly as today
+                   (`cursor_wr >= total`): it advances `stUsP1Ptr`, increments
+                   `stUsAhead`, zeroes `stUsP1Cursor`. `stUsP1Ptr` may advance only
+                   while `stUsP1Ptr =/= st_US_ADDR_Q.resv.tail` (never past the
+                   tail, spec-lsu.j15).
+  `st_US_ADDR_Q.rd(0)` and `rd(1)` are both read ports of an existing queue;
+  nothing is added to VecElemQueue.
+
+  LANES. Pass 2 beats are lane 0 only (D$ write is pipe-0-pinned, and the
+  existing `stLaneOk` already forbids `uses_dcache` above lane 0). Pass-1 beats
+  need only TLB + LCAM. At `lsuWidth >= 2` `st_p1_beat.req(0)` is wired to arb
+  lane `lsuWidth - 1`, so pass 1 and pass 2 present in the SAME cycle on different
+  lanes with disjoint resources (TLB+LCAM vs D$) and the arbiter is UNCHANGED
+  (it is per-lane and payload-transparent). On that lane `st_p1_beat` has priority
+  over `st_beat`'s own request (an SSI pass-1 beat or nothing, since a US pass-2
+  beat is never there); a lane-conflict loser simply holds, as every expander
+  does. At `lsuWidth == 1` the single lane is shared: pass 2 wins, pass 1 takes
+  the lane in its dead cycles (still removes the commit-wait and hand-off dead
+  time, but cannot overlap). The translate-pass update port, the xlate-stage
+  register and `vec.xlate_resp` read use the P1 lane (`lsuWidth - 1`), and the
+  update index is `RegNext(stUsP1Ptr)`, not the P2 pointer. Only the range's
+  FIRST pass-1 beat rewrites `base`, as today.
+  ===> THE HAZARD THIS CREATES, STATED SO IT IS NOT MISSED: the pass-1 update
+  write into entry N+1 and the pass-2 read of entry N are different entries, so
+  there is no read/write collision; but the pass-2 read of entry N must see
+  `base` already rewritten. It does because `stUsAhead` is incremented in the
+  same cycle the old `stUsWritePass := true` was, i.e. the identical
+  pass-1-complete-to-pass-2 spacing as before. Assert it.
+
+  ---- 5b. Everything that was keyed on `stUsStaged*` splits by pass ----
+  - LCAM candidate (`snoop.cand`): only pass-1 beats carry `uses_lcam`, so a store
+    US candidate's `mask`, `members`, `us_data_base` and the `data_filled` test
+    come from the PASS-1 head (`st_US_ADDR_Q.rd(1)` data), not from `rd(0)`.
+  - `stLcamDoneVld`/`Tag` stay ONE record and ONE tag: only the single pass-1
+    pointer ever owes the duty, so two ranges are still never in pass 1 together
+    (the VecBeatExpander `lcamOwed` single-range argument holds unchanged).
+    `stUsLcamOwed` is compared against the PASS-1 head's `stq_idx`, still a wire.
+    The flush clear loses its `!write_pass` gate.
+  - Kill roster slot 3 (`st_beat`) keeps pass-2/SSI heads; NEW slot 5 carries the
+    pass-1 head's `rob_idx`. Both slots only ever kill their own head's cursor.
+  - Squash and flush (spec-lsu.j15, j16). On `rob_flush || squash.kill(5)`:
+    `stUsP1Cursor := 0`. Independently, EVERY cycle clamp
+    `stUsAhead := min(stUsAhead + p1Done - popNow, resv.tail - stUsP2Ptr)` and
+    `stUsP1Ptr := stUsP2Ptr + stUsAhead_next` — this is the pointer rewind the
+    queue's tail rollback does not do (same lesson as the load drain pointer in
+    0h). A killed entry can never be committed, so a pass-2 head that is killed
+    has cursor 0 and simply is not there after the clamp. The old
+    `!stUsCommitted` abandonment term is deleted (0h enumeration).
+  - Data member pointer / `st_US_DATA_Q.rd(0)` are pass-2 only; pass 1 never
+    reads data. Store data was captured at DGEN and does not depend on pass.
+  - Faults/`vleff`-class: a pass-1 fault on N+1 while N is writing is precise
+    (N is older and committed first); pass 1 continuing onto N+2 past a faulted
+    store is harmless — everything younger than a faulting store is flushed.
+    `xcptShadow` is already per lane and needs no change.
+  - Store->load ordering (Track A / `order_fail` replay): LCAM is address-only
+    over the LDQ and does not depend on older stores' D$ writes, so running
+    pass 1 early only makes the check EARLIER. A store's `base` flipping from
+    vaddr to paddr mid-flight is already tolerated (it happened at any cycle
+    after pass 1 before; now merely sooner). D$ write order is unchanged:
+    pass 2 is one pointer, committed head only.
+  - Assertions: `stUsAhead <= resv count`; `st_p1_beat` never requests
+    `uses_dcache`; no `uses_dcache` request without committed head (existing);
+    `stUsP1Ptr == stUsP2Ptr + stUsAhead` as an identity; pass-2 head valid
+    implies `stUsAhead =/= 0`.
   EXECUTE PASS IS NOT A FREEING EVENT: `us_pop` stays low through pass 1, the
   entry's `filled` bit is untouched (a store consume never clears it), and the
   region is reclaimed only by section 4's post-commit reclamation. Assert that
@@ -2121,7 +2225,7 @@ glossary.rst `glossary-terms`.
 
   `squash` is THE RESOLVER of every kill in this subtree. This module routes
   `brupdate`, `rob_flush`, `rob_flush_kill` and the four LSQ pointers into it,
-  pairs `kill_uop`/`kill` with the five clients in the fixed order of the
+  pairs `kill_uop`/`kill` with the six clients in the fixed order of the
   parameters section, fans `q_squash` out to the six queues in enumeration order,
   drives `resv.rollback` from `squash.resv_rollback` and returns
   `resv.rollback_tail` to `squash.resv_rollback_tail` in the same cycle, and
@@ -2335,7 +2439,7 @@ the subtree, and what each owes this seam:
   RegisterFile / `PartiallyPortedRF` (host) — the four `Decoupled` INT read lanes
     whose `ready` is index-priority and routinely low, consumed by section 3b's
     table and by nothing else.
-  VecSquashUnit (`squash`) — five kill clients in the fixed order of the
+  VecSquashUnit (`squash`) — six kill clients in the fixed order of the
     parameters section; its own `nKillClients` default of 8 and its client list
     are stale after the mask-streamer hoist, and this file is authoritative.
   Rob — consumes `vec_clr_bsy` lanes 0 and 2, `lsu_clr_bsy`, `vec_clr_unsafe` and
@@ -2343,3 +2447,16 @@ the subtree, and what each owes this seam:
   VecIssueUnit (`iq_v_load`, `iq_v_store`) — grants `iss_ld`/`iss_st`. It receives
     NOTHING back from this module: no ready, no credit, no busy.
 <|end_dependencies|>
+
+<|begin_delta|>
+DELTA (spec-memord.e6-e14, spec-lsu.j17-j21, i3):
+- ordering gate: `vecLdStGate(ldq)` = an older vector STQ row (age by the load's next_stq_idx) that is valid and not
+  `snoop.t1_presented`; it is OR-ed into the arbiter's `hold_ldq` and the replay-held mask, and `ldPresent`
+  (load ADMISSION) requires `!ldWinnerOrdGate`.
+- replay pick skips beats whose load is held and beats still backing off (`ldRpyWait`, 6 cycles after an s1 kill).
+- tier-1 match with no tier-2 candidate is offered to the hold as a predicted, non-US overlap.
+- LCAM duty latches (`stLcamDone*`, `ldLcamDone*`) are cleared when their index is re-allocated and, on a flush, only
+  kept for a committed store they still name.
+- `ldUsCursor` is zeroed together with the drain-pointer rewind of a queue squash.
+- `st_data_done` is driven from `dgen.io.done`.
+<|end_delta|>

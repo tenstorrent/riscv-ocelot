@@ -109,7 +109,8 @@ from Tenstorrent Inc.
 
   `pnrGate` — Boolean, default false, true only for `iq_v_alu`. Adds the
   `rob_pnr_idx` and `rob_head_idx` inputs and forwards them, plus `pnrGate`
-  itself, to every slot. It adds NOTHING to this module's select logic.
+  itself, to every slot. It adds NOTHING to this module's select logic; the
+  in-order term is selected by `srcReuse` (section 4), not by `pnrGate`.
 
   `numIntWakeupPorts` — width of the INTEGER wakeup network, taken from the
   core's existing wakeup-port count and not re-declared for vectors. All three
@@ -379,29 +380,40 @@ from Tenstorrent Inc.
   ---- 4. Select: the oldest READY entry, out of order among ready ops ----
 
   //@req-spec-issue.e11
-  //@req-spec-issue.e12
-  //@req-spec-cii.d2
   The select is baseline's priority encoder over the slots in age order, index 0
   oldest, granting the OLDEST ELIGIBLE entry and freely SKIPPING a not-ready older
-  one — out-of-order issue among ready ops. All three queues do this:
-  `iq_v_load`/`iq_v_store` because the vector LSU is out-of-order, and `iq_v_alu`
-  because age-ordered collapsing with a per-entry past-PNR gate is exactly the
-  specified policy. The collapse keeps the array age ordered, so "first in index
-  order" IS "oldest", and the gate narrows which entries the encoder may pick
-  without changing the encoder. `port_issued`/`uop_issued` and the `fu_code_match`
+  one — out-of-order issue among ready ops. `iq_v_load`/`iq_v_store` always do
+  this, because the vector LSU is out-of-order, and so does `iq_v_alu` when
+  `srcReuse` is false. The collapse keeps the array age ordered, so "first in
+  index order" IS "oldest".
+
+  //@req-spec-srcreuse.d1
+  //@req-spec-srcreuse.d2
+  //@req-spec-srcreuse.d4
+  When `srcReuse` is true the `iq_v_alu` instance (and only it; `inOrder =
+  isAluQueue && srcReuse`, an elaboration-time Boolean) presents only its oldest
+  entry and grants strictly in program order, head-only. An entry is
+  pending when its slot is `valid` and its `iw_issued` is false. Slot `i` is
+  selectable only if no slot `j < i` is pending, so a pending older entry that is
+  not ready blocks every younger entry, and the oldest pending entry is the only
+  one that can be granted. The granted order is therefore the dispatch order, which
+  is the order the VPU receives Issue packets in. Every other term of the select
+  is unchanged. With `srcReuse` false, or on `iq_v_load`/`iq_v_store`, no term is
+  added and the behaviour is bit-identical to the baseline. `port_issued`/`uop_issued` and the `fu_code_match`
   against `io.fu_types(w)` are baseline's verbatim, so a queue with
   `issueWidth > 1` fills its lanes oldest-first;
   `assert(PopCount(issue_slots.map(_.grant)) <= issueWidth)`,
   `io.iss_uops := iss_uops` and `when (io.squash_grant) { lane valid := false }`
   are all kept as baseline has them.
 
-  ---- 5. `eligible`, not `request` — the per-entry past-PNR gate ----
+  ---- 5. `eligible`, not `request` ----
 
-  //@req-spec-issue.e13
-  //@req-spec-cii.d3
-  //@req-spec-cii.d4
-  The array the encoder scans is `eligibles = issue_slots.map(_.eligible)`, NOT
-  `requests`. On a `pnrGate` slot the slot has already formed
+  //@req-spec-srcreuse.d3
+  The array the encoder scans is `eligibles = issue_slots.map(_.eligible)` (and
+  with `inOrder` further ANDed with the no-older-pending term above), NOT
+  `requests`. When `srcReuse` is true the slots impose no point-of-no-return term
+  and no branch-resolution term, so `iq_v_alu` entries issue speculatively and
+  eligibility is `request && !killed`. When `srcReuse` is false, on a `pnrGate` slot the slot has already formed
   `request && GetNewBrMask(brupdate, slot_uop) === 0 && !killed`, per entry and
   not only the head — so every op this unit hands the CII is individually free of
   UNRESOLVED BRANCH speculation, which is the one squash class the CII cannot
@@ -434,8 +446,7 @@ from Tenstorrent Inc.
   A squashed `IQ_V_ALU` entry never issues. Two mechanisms, and both are needed:
   `kill := io.flush_pipeline` clears `slot_valid` in the slot, dropping the entry
   from the queue before any select can see it; and a branch kill cannot reach an
-  ELIGIBLE entry at all, because the gate term IS `br_mask === 0` after this
-  cycle's b1 resolution, ANDed with `!killed`. Assert that: on a `pnrGate`
+  ELIGIBLE entry at all, because every slot's `eligible` is ANDed with `!killed`. Assert that: on a `pnrGate`
   instance, an eligible entry is never `IsKilledByBranch`. That assertion is the whole of "the CII needs no
   branch-kill path", stated where it is checkable rather than in a comment.
 
@@ -450,8 +461,9 @@ from Tenstorrent Inc.
   `pvs1`/`pvs2`/`pvs3` and the mask `pvm` on the vector network. This unit
   contributes no readiness term of its own — `request` arrives from the slot with
   all of them already ANDed, which is what keeps the wakeup-to-grant path one
-  combinational cone with no place to lose a term. On `iq_v_alu` the conjunction
-  is `past-PNR AND operands ready`, both required and neither sufficient; the
+  combinational cone with no place to lose a term. On `iq_v_alu` with `srcReuse` false the conjunction
+  is `branch-resolved AND operands ready`, both required and neither sufficient;
+  with `srcReuse` true it is operands ready alone; the
   coprocessor half of a shared op is issued by this same conjunction, when its
   source operands are ready, with no additional condition.
 
@@ -525,47 +537,21 @@ from Tenstorrent Inc.
   `pvtmp` group's group-done on the ordinary vector wakeup network, and the single
   ROB entry's completion is tracked by the ROB's 1-bit "other half pending" flag.
 
-  //@req-spec-issue.d6
-  //@req-spec-issue.d7
-  //@req-spec-cii.i5
-  //@req-spec-cii.i13
-  For a segmented STORE the two halves are serially dependent, and this unit's
-  gate is the whole of that dependency: the LSU half's AGEN translates the address
-  set, that first translation clears `unsafe` on the shared ROB entry, the PNR
-  advances past the entry, and only then does the coprocessor half sitting in
-  `iq_v_alu` become eligible — through the SAME per-entry past-PNR gate every
-  other CII op passes, with no translation-complete signal and no private path.
-  Once eligible (and with its operands ready) it is granted from `iq_v_alu` like
-  any other entry.
-
-  //@req-spec-issue.d15
-  There is no circular wait, and the reason is visible in this module's port list:
-  the eligibility term reads ONLY `rob_pnr_idx`, `rob_head_idx` and the entry's own
-  `rob_idx`. It depends on that store's own address translation and on nothing the
-  coprocessor half produces. The shared ROB entry carries ONE `rob_unsafe` bit and
-  the LSU half clearing it is sufficient — nothing waits on the coprocessor half.
-  Gating the PNR on BOTH halves being safe is what would close the cycle, since
-  the coprocessor half cannot issue until the PNR passes the entry. The Rob
-  delta owns that; this unit must never be given a signal that would let it
-  wait on the other half.
+  For a segmented STORE the two halves rendezvous only on the `pvtmp` group-done.
+  With `srcReuse` true the coprocessor half has no point-of-no-return gate and is
+  granted from `iq_v_alu` when it is the oldest pending entry and its own operands
+  are ready; it writes `pvtmp` early and the LSU half's DGEN waits for that
+  group-done. With `srcReuse` false the baseline gate applies unchanged. This unit
+  is never given a signal that would let it wait on the other half.
   NOTE the direction qualification the SLOT applies and this unit must not
   undo: an ALU slot points `rdy_vs3` at `Mux(is_shared && uses_ldq, pvtmp,
   pvs3)`. A bare `Mux(is_shared, ...)` makes a segmented STORE's coprocessor
   half wait on the very group it is about to write — immediate self-deadlock,
   exercised only by segmented stores.
 
-  //@req-spec-issue.e14
-  //@req-spec-cii.i7
-  `IQ_V_ALU` is NOT a head-only FIFO and nothing may make it one: no term in the
-  select may reference index 0, `rob_head_idx` (the slots read it, only for wrap
-  resolution inside `IsOlder`), or "the oldest valid entry". Program-order issue is
-  not required, because rename has resolved every register dependence before an op
-  crosses the CII, and the three things that might have required it do not:
-  `vtype`/`vl`/`vstart`/`vxrm` ride the per-instruction CII issue packet,
-  `vxsat`/`fflags` accumulate at commit in ROB order, and CII tags are opaque with
-  results already allowed to return out of order. The cost of getting it wrong is
-  concrete: step 4 of the chain above can stall for a 256-element translation pass,
-  and in a head-only queue that stall blocks EVERY younger vector arithmetic op.
+  With `srcReuse` false `IQ_V_ALU` is NOT a head-only FIFO: no term in the
+  select references index 0, `rob_head_idx` or "the oldest valid entry".
+  With `srcReuse` true it is, by the in-order term of section 4, and only then.
   Ordering between the vector queues, and between vector and scalar work, is
   enforced exclusively by the ROB.
 

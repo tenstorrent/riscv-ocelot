@@ -172,6 +172,16 @@ from Tenstorrent Inc.
   node has no dependencies. BoomCoreParams owns the check; see its logic section.
   The obligation is unchanged, only its location.
 
+  ---- HXI source-reuse knobs (all default false) ----
+
+  `srcReuse` enables HXI source reuse: with it true, IQ_V_ALU issues in program
+  order with no point-of-no-return gate. With it false the machine is bit-identical
+  to the pre-feature baseline.
+  `srcReusePreReady` enables pre-readying of hinted sources; it requires `srcReuse`.
+  `srcReuseFwd` enables VPU result forwarding; it requires `srcReuse`.
+  Elaboration fails if `srcReusePreReady` or `srcReuseFwd` is true while `srcReuse`
+  is false.
+
   ---- Port counts named by requirements but previously declared nowhere ----
 
   `numVecWbPorts` (default 3) is the group-done producer count — the LCB,
@@ -341,6 +351,9 @@ from Tenstorrent Inc.
   correspondingly more overlap.
 
   ---- Arbiter mode ----
+
+  Require `srcReuse` whenever `srcReusePreReady` or `srcReuseFwd` is set, as
+  class-body requires on the case class alongside the other field-only checks.
 
   Require `dcacheArbiterMode` is one of "single" or "dual-dynamic", failing
   elaboration on anything else rather than defaulting silently — a mistyped

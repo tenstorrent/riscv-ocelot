@@ -174,10 +174,18 @@ class VecCiiIssue(
   io.iss_pkt.bits.vxrm := io.csr_vxrm
   io.iss_pkt.bits.frm  := io.csr_frm
 
-  //@req-spec-cii.k11
+  //@req-spec-srcreuse.a1
+  //@req-spec-srcreuse.a2
+  //@req-spec-srcreuse.a4
+  //@req-spec-srcreuse.b21
   //@req-spec-cii.d9
   //@req-spec-cii.d10
-  io.iss_pkt.bits.src_reuse_hint := 0.U
+  if (srcReuse) {
+    val s1_hint = s1_uop.src_reuse_hint.get
+    io.iss_pkt.bits.src_reuse_hint := Cat(0.U(1.W), s1_hint(2, 0))
+  } else {
+    io.iss_pkt.bits.src_reuse_hint := 0.U
+  }
 
   //@req-spec-cii.f40
   io.tag_alloc.valid           := s1_valid
@@ -245,7 +253,8 @@ class VecCiiIssue(
       ("vl",      s1_vl),
       ("vtype",   io.iss_pkt.bits.vtype),
       ("vstart",  io.iss_pkt.bits.vstart),
-      ("credits", iss_credits)))
+      ("credits", iss_credits)) ++
+      (if (srcReuse) Seq(("hint", io.iss_pkt.bits.src_reuse_hint)) else Nil))
   }
 
   when (iss_credits === 0.U) {
