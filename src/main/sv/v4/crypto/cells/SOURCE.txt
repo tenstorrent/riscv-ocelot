@@ -1,0 +1,1 @@
+pulp-platform/common_cells @ 9b7c7dfdec57bf589ea67e2d7958c98a4d532996 (Marian pin); files copied unmodified: fifo_v3.sv, deprecated/fifo_v2.sv, fall_through_register.sv. Apache/Solderpad license per upstream.

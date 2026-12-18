@@ -62,7 +62,9 @@ class VecCiiIssueIO(val numCiiTags: Int)(implicit p: Parameters) extends BoomBun
 class VecCiiIssue(
   val numCiiTags:      Int = TtCiiCaracalPkg.CII_N_TAGS,
   val ciiIssueCredits: Int = TtCiiCaracalPkg.CII_N_ISS_CREDITS,
-  val numIssueLanes:   Int = TtCiiCaracalPkg.CII_NUM_INST_ISSUE)
+  val numIssueLanes:   Int = TtCiiCaracalPkg.CII_NUM_INST_ISSUE,
+  val hxiId:           Int = 0, //@req-spec-hxi2.a19
+  val fuBit:           Int = -1) //@req-spec-hxi2.a19
   (implicit p: Parameters) extends BoomModule
 {
   require(usingRVV, "VecCiiIssue: elaborated only under usingRVV (never rocket's usingVector)")
@@ -72,6 +74,9 @@ class VecCiiIssue(
     s"VecCiiIssue: numIssueLanes ($numIssueLanes) must be 1 -- the Issue channel carries one beat per cycle")
   require(vectorParams.vecIssueGrantWidth == 1,
     s"VecCiiIssue: vectorParams.vecIssueGrantWidth (${vectorParams.vecIssueGrantWidth}) must be 1")
+
+  require(hxiId == 0 || usingHxi2, "VecCiiIssue: hxiId 1 requires usingHxi2") //@req-spec-hxi2.a19
+  val fuBitSel = if (fuBit < 0) FC_ALU else fuBit //@req-spec-hxi2.d4
 
   val io = IO(new VecCiiIssueIO(numCiiTags))
 
@@ -94,10 +99,13 @@ class VecCiiIssue(
   val tag_avail       = io.tag_free_mask & ~s1_pending_mask
   val chosen_tag      = PriorityEncoder(tag_avail)
 
+  //@req-spec-hxi2.a19
+  val accept = if (usingHxi2) io.iss.valid && (io.iss.bits.hxi_id.get === hxiId.B) else io.iss.valid
+
   //@req-spec-cii.c14
-  val iss_credits_next = Mux(io.iss.valid, iss_credits + io.iss_credit.asUInt - 1.U,
+  val iss_credits_next = Mux(accept, iss_credits + io.iss_credit.asUInt - 1.U,
                                             iss_credits + io.iss_credit.asUInt)
-  val grantMask     = Mux(io.iss.valid, UIntToOH(chosen_tag, numCiiTags), 0.U(numCiiTags.W))
+  val grantMask     = Mux(accept, UIntToOH(chosen_tag, numCiiTags), 0.U(numCiiTags.W))
   val tag_avail_next = tag_avail & ~grantMask
 
   iss_credits := iss_credits_next
@@ -108,16 +116,20 @@ class VecCiiIssue(
   val advertise = RegInit(false.B)
   advertise := (iss_credits_next =/= 0.U) && (tag_avail_next =/= 0.U)
 
-  io.fu_types := Mux(advertise, UIntToOH(FC_ALU.U, FC_SZ), 0.U(FC_SZ.W))
+  //@req-spec-hxi2.d3
+  //@req-spec-hxi2.d4
+  //@req-spec-hxi2.e6
+  io.fu_types := Mux(advertise, UIntToOH(fuBitSel.U, FC_SZ), 0.U(FC_SZ.W))
 
-  assert(!(io.iss.valid && iss_credits === 0.U),
+  assert(!(accept && iss_credits === 0.U),
     "VecCiiIssue: grant accepted with zero issue credits")
-  assert(!(io.iss.valid && tag_avail === 0.U),
+  assert(!(accept && tag_avail === 0.U),
     "VecCiiIssue: grant accepted with no tag available")
   assert(iss_credits <= ciiIssueCredits.U,
     "VecCiiIssue: iss_credits exceeds ciiIssueCredits -- spurious or doubled credit return")
 
-  s1_valid := io.iss.valid
+  //@req-spec-hxi2.a19
+  s1_valid := accept
   s1_uop   := io.iss.bits
   s1_tag   := chosen_tag
   s1_vl    := io.vl_read_data
@@ -180,7 +192,8 @@ class VecCiiIssue(
   //@req-spec-srcreuse.b21
   //@req-spec-cii.d9
   //@req-spec-cii.d10
-  if (srcReuse) {
+  //@req-spec-hxi2.d13
+  if (srcReuse && hxiId == 0) {
     val s1_hint = s1_uop.src_reuse_hint.get
     io.iss_pkt.bits.src_reuse_hint := Cat(0.U(1.W), s1_hint(2, 0))
   } else {

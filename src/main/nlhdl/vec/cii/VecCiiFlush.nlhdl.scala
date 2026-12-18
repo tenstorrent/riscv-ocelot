@@ -105,6 +105,11 @@ from Tenstorrent Inc.
   `reset`, both implicit via `BoomModule`. This module holds no functional
   register at all (see the state paragraph), so reset affects only the watchdog
   counter, which is `RegInit(0.U)`.
+
+  ---- HXI2 DELTA (`usingHxi2` only) ----
+
+`speculative : Boolean`, port 0 `srcReuse`, port 1 false. When false the branch-kill window and its
+branch-mask inputs are not elaborated.
   <|end_parameters|>
 
   <|begin_ports|>
@@ -388,6 +393,20 @@ from Tenstorrent Inc.
   drained lane, both of which have the side-table entry and so the rob_idx.
   Do NOT add nTags x robAddrSz debug wires here to satisfy the convention
   literally — the correlatable line already exists downstream.
+
+  ---- HXI2 DELTA (dual-HXI, docs_caracal/src/hxi2.rst; elaborated only when `usingHxi2`) ----
+
+//@req-spec-hxi2.e7
+Each port has its own instance. Both receive the same `rob_flush` and `rob_flush_kill`, and each sets `killed`
+on every live tag of its OWN table. No state is shared.
+
+//@req-spec-hxi2.e13
+A grant in the cycle of a ROB flush is killed exactly as on port 0: the port-1 issue stage captures the grant
+and `rob_flush` in the same cycle and marks the allocated tag killed.
+
+//@req-spec-hxi2.i6
+`killed` is idempotent and is cleared only at tag allocation; a second flush while a tag drains leaves it set,
+with no re-initialization and no per-tag flush counter.
   <|end_logic|>
 
 <|end_module|>

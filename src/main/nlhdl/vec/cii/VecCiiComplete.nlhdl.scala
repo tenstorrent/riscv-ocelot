@@ -400,6 +400,14 @@ from Tenstorrent Inc.
   `traceDecode` variant that exists because decode has no rob_idx. It must
   neither fabricate a MicroOp nor fall back to `rob=?`, since it knows the
   real value.
+
+  ---- HXI2 DELTA (dual-HXI, docs_caracal/src/hxi2.rst; elaborated only when `usingHxi2`) ----
+
+//@req-spec-hxi2.g5
+Per-port instance: on a port-1 `last` Writeback beat for a tag that is not killed, emit one `group_done`, one
+`clr_rob` and free the tag in the same cycle (the port-0 rule, unchanged). A killed tag is freed on its `last`
+beat with all four effects suppressed. The module takes `hxiId`; port 1 has no scalar-dest completion and no
+`rob_flags` output. The group-done lane it drives is lane 3 of the network (VecPipeline).
   <|end_logic|>
 
 <|end_module|>

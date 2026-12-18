@@ -856,6 +856,14 @@ from Tenstorrent Inc.
   cheap end of A23, whose real fix is `DecodeUnit`'s six default assignments and
   which gate (f) cannot see, because a don't-care bit elaborates bit-identically
   and still mis-routes.
+
+  ---- HXI2 DELTA (dual-HXI, docs_caracal/src/hxi2.rst; elaborated only when `usingHxi2`) ----
+
+//@req-spec-hxi2.a18
+The ONLY change in `BoomCore` for dual-HXI is the ROB clear/flag lane count: `rob.io` and `vec.io.vec_clr_bsy` /
+`vec_rob_flags` are sized by `numVecClrPorts` (4 at `numHxi = 2`), taken by name. No dispatch change (the vector queues are
+the same three), no INT read lane (the shared read path covers Zvkb `.vx`), no `IssueParams` entry, no wakeup change, and
+nothing in `BoomConfigs.scala` beyond the fragment. At `numHxi = 1` the count is 3 and nothing changes.
   <|end_logic|>
 
 <|end_module|>
@@ -1145,4 +1153,7 @@ slot that lands `fp_wb` — decision D7, its reject list amended to permit them)
         the subject of the added `require`);
       - a vector printf outside the `vec_trace_en` / `VecTrace` guard, or any
         change to the `boom_timeout` assertion.
+
+  HXI2 addition, in scope: the lane count of the ROB clear/flag connection (by name). Nothing else.
+  Must not regress: every existing connection; dispatch, issue params, INT/FP ports.
 <|end_edit_scope|>

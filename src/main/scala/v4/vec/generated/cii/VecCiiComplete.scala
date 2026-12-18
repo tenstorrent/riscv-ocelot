@@ -41,7 +41,10 @@ class VecCiiCompleteIO(implicit p: Parameters) extends BoomBundle
   val free_tag    = Output(Valid(UInt(ciiTagBits.W)))
 }
 
-class VecCiiComplete(implicit p: Parameters) extends BoomModule
+class VecCiiComplete(
+  //@req-spec-hxi2.g5
+  val hxiId: Int = 0)
+  (implicit p: Parameters) extends BoomModule
 {
   require(usingRVV, "VecCiiComplete: elaborated only under usingRVV (never rocket's usingVector)")
 

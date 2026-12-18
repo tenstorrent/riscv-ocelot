@@ -655,6 +655,14 @@ loadstore.rst `order-fail-replay`, `elem-progress`; frontend.rst
   from "the entry never reached the head" — the three ways this delta can hang the
   machine. Tracing declares no state; deleting every call site leaves the design
   bit-identical.
+
+  ---- HXI2 DELTA (dual-HXI, docs_caracal/src/hxi2.rst; elaborated only when `usingHxi2`) ----
+
+//@req-spec-hxi2.g6
+`vec_clr_bsy` and `vec_rob_flags` have `numVecClrPorts` lanes, which is 4 at `numHxi = 2`. Lane 3 is the port-1
+clear and carries NO flags: `vec_rob_flags(3)` is tied to zero at the VecPipeline boundary and the ROB's per-entry
+flag accrual for lane 3 is never written. The two references to the lane count in the ROB take it by name from
+`vectorParams.numVecClrPorts`; there is no literal 3. At `numHxi = 1` the count is 3 and nothing changes.
   <|end_logic|>
 
 <|end_module|>
@@ -869,4 +877,7 @@ Seam-mates, none of which is a compile dependency:
       - a VLEN-wide `rob_debug_wdata`;
       - a writeback-indexed write into `rob_uop` (that is what `rob_vconfig`
         exists to avoid).
+
+  HXI2 addition, in scope: the two lane-count references (`numVecClrPorts`) pick up the derived value; no
+  structural change. Must not regress: every existing lane and the flag path of lane 1.
 <|end_edit_scope|>

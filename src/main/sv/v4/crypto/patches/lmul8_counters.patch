@@ -1,0 +1,38 @@
+--- a/operand_collector.sv
++++ b/operand_collector.sv
+@@ -105,7 +105,7 @@
+   // how many bytes should there be in each output arg
+   arg_byte_count_t     arg_bytes_s;
+   // total number of bytes to be read from each input operand in this request
+-  logic [$clog2(MAXVL)-1:0] operand_bytes_total_s;
++  logic [$clog2(MAXVL):0] operand_bytes_total_s;
+ 
+   genvar operand, lane;
+ 
+@@ -229,7 +229,7 @@
+ for(operand = 0; operand < NumOperands; operand++) begin : gen_operand_logic
+ 
+   // number of operand bytes (total) read from operand buffer
+-  logic [$clog2(MAXVL)-1:0] operand_bytes_read_d, operand_bytes_read_q;
++  logic [$clog2(MAXVL):0] operand_bytes_read_d, operand_bytes_read_q;
+   // idx of the byte in the current operand buffer which is to be read
+   operand_byte_count_t curr_operand_byte_idx_s;
+   // idx of the byte in the current arg buffer which is to be written
+--- a/write_back.sv
++++ b/write_back.sv
+@@ -118,13 +118,13 @@
+   // counter to track the result bytes remaining in current result
+   arg_byte_count_t result_bytes_remaining_s;
+   // number of valid bytes in all results of current request
+-  logic [$clog2(MAXVL)-1:0] result_bytes_total_s;
++  logic [$clog2(MAXVL):0] result_bytes_total_s;
+ 
+   // byte ID of vstart in write buffer
+   operand_byte_count_t vstart_byte_s;
+ 
+   // number of result bytes (total) written to buffer
+-  logic [$clog2(MAXVL)-1:0] result_bytes_written_d, result_bytes_written_q;
++  logic [$clog2(MAXVL):0] result_bytes_written_d, result_bytes_written_q;
+   // idx of the byte in the current result which is to be written
+   arg_byte_count_t curr_result_byte_idx_d, curr_result_byte_idx_q;
+ 

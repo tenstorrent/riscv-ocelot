@@ -106,6 +106,18 @@ from Tenstorrent Inc.
   elaboration-gate callout); this module is instantiated inside VecCiiHost and is
   ABSENT in a vectors-off build, not tied off, so that build stays bit-identical
   to pre-Caracal BOOM v4.
+
+  ---- HXI2 DELTA (`usingHxi2` only) ----
+
+//@req-spec-hxi2.e11
+`speculative : Boolean`. Port 0 binds `srcReuse` (today's meaning); port 1 binds false. When false the
+table does not elaborate the branch-mask entry state, the `UpdateBrMask` and kill logic on live tags,
+the same-cycle branch kill, or the `cop`/source-reuse state. A granted port-1 uOP has `br_mask == 0`
+(VecIssueSlot) so there is nothing for them to act on.
+
+`numSrcReqLanes : Int`, default 4 (the table's per-lane `src_lookup` ports). Port 1 binds 3. It must
+equal the sibling `VecCiiOperandServer`'s `numSrcLanes`; the two are not wired to each other, so the
+parent `VecCiiHost` carries the equality `require` and asserts it.
   <|end_parameters|>
 
   <|begin_ports|>
@@ -649,6 +661,23 @@ from Tenstorrent Inc.
      widening and narrowing ops emit a member count that differs from the source
      EMUL, so any count derived here is wrong for exactly those cases.
    - `v_eew` or any other access-descriptor field.
+
+  ---- HXI2 DELTA (dual-HXI, docs_caracal/src/hxi2.rst; elaborated only when `usingHxi2`) ----
+
+//@req-spec-hxi2.e10
+A killed tag is freed on its `last` Writeback beat exactly as a live one. This is unchanged and applies to
+both ports because each port owns one table: the table never reallocates a killed tag before its `last`.
+
+`src_lookup` is replicated `numSrcReqLanes` times. The per-lane `switch(req.op_id)` over ids 0 to 6 is
+unchanged, so ANY lane serves any of VS1, VS2, VS3, VM, SCALAR and STALE_VD (the crypto coprocessor
+issues STALE_VD on several lanes in one beat).
+
+  ---- HEAD RECONCILIATION (members present in the committed generated file; a regeneration must keep them) ----
+
+`brKilled(tag)` is `if (speculative) brKillNow(tag) else false.B`, and both lookup responses compute `killed := tag_killed(tag) ||
+brKilled(tag)`. The lookup bundles are: `VecCiiSrcLookupReq {tag, op_id(3), op_offset}`, `VecCiiSrcLookupResp {prn, read_vrf,
+scalar_data(vecELen), killed, rob_idx}`, `VecCiiWbLookupReq {tag, wb_dst_offset}`, `VecCiiWbLookupResp {prn, wr_en, pvdest_grp(Vec
+maxVecMembers), members, rob_idx, pdst, is_shared, killed, v_eew(2)}`; each lookup IO is `req = Input`, `resp = Output`.
   <|end_logic|>
 
 <|end_module|>

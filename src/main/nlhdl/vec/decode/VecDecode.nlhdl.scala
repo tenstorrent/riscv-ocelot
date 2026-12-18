@@ -542,6 +542,25 @@ from Tenstorrent Inc.
   record of the MERGED result, which is what a wrong `iq_type` or a dropped
   `is_shared` is diagnosed from — and those are container bugs, invisible in
   any child's trace.
+
+  ---- HXI2 DELTA (dual-HXI, docs_caracal/src/hxi2.rst; elaborated only when `usingHxi2`) ----
+
+//@req-spec-hxi2.a13
+//@req-spec-hxi2.b22
+Instantiate `VCryptoDecode` as `crypt` with count `numHxi - 1` (absent at `numHxi = 1`). It is a FOURTH recognizer beside
+`arith`, `ls` and `vset`.
+  - `rvv_recognized` gains the OR of `crypt.is_crypto`. The existing single clear of the scalar-derived `iq_type` and
+    `fu_code` bits for a recognized lane applies to crypto lanes too, before the children's writes compose.
+  - `dec_vec_illegal` gains a fifth OR term, `crypt.illegal`.
+  - `dec_uses_vtype` (the VConfigUnit gate that makes a poisoned `vtype` trap) includes `crypt.is_crypto`.
+  - The existing assertion that at most one recognizer claims a lane now covers four: `VDecode` excludes the Zvkb encodings
+    under `usingHxi2`, so the partition holds.
+  - The assertion that a recognized, non-front-end-only lane routes to some issue queue exempts lanes where `crypt.illegal` is
+    set: an illegal crypto encoding is recognized but carries no queue, and must reach the illegal-instruction trap through
+    `dec_vec_illegal` instead of aborting simulation.
+  - `crypt` takes the same `vtype_in` and `uop_in` as `arith`; its `uop_out` is merged into the lane's output in the same
+    place as `arith.uop_out`.
+At `numHxi = 1` 0x77 stays illegal (it is not in `DecodeUnit.v_opcode`) and the Zvkb encodings stay claimed by `VDecode`.
   <|end_logic|>
 
 <|end_module|>

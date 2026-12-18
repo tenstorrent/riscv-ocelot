@@ -1,0 +1,11 @@
+--- a/operand_collector.sv
++++ b/operand_collector.sv
+@@ -184,7 +184,7 @@
+                                   ((~operand_active_s[operand]) | pe_req_done_s[operand]);
+   end
+ 
+-  assign pe_req_ack_s = &pe_req_ack_en_s;
++  assign pe_req_ack_s = (&pe_req_ack_en_s) & ~(arg_buff_valid_q & ~crypto_args_ready_i);
+ 
+ 
+   // arg_buff valid set when all args are valid

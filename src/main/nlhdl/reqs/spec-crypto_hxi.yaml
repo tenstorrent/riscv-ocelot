@@ -1,0 +1,1080 @@
+family: crypto_hxi
+description: >
+  Marian vector-crypto coprocessor wrapper behind TT-CII (HXI #1): decode, operand pull,
+  lane slicing, unit push, writeback merge, credits and kill behaviour.
+spec_sources:
+  - docs_caracal/src/crypto-hxi.rst
+
+groups:
+  a: scope and fixed decisions
+  b: module hierarchy
+  c: ports
+  d: pipeline
+  e: decode
+  f: operand pull
+  g: lane slicing
+  h: S_DRAIN delivery
+  i: S_EX push and completion
+  j: writeback formation
+  k: credits
+  l: reset, kill, flush
+  m: vendoring and patch
+  n: performance
+  o: milestone M2
+  p: test plan hooks
+
+reqs:
+
+  - id: spec-crypto_hxi.a1
+    kind: structure
+    statement: >
+      The wrapper must put the Marian crypto_unit behind a TT-CII port as an HXI coprocessor.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-scope
+      heading: "Scope and fixed decisions"
+      quote: >
+        puts the Marian vector-crypto functional unit (|unit|, Ara-derived) behind a TT-CII port
+    notes: >
+      Owner node: wrapper.
+
+  - id: spec-crypto_hxi.a2
+    kind: structure
+    statement: >
+      Marian RTL must be vendored unmodified except for the documented byte-counter patch.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-scope
+      heading: "Scope and fixed decisions"
+      quote: >
+        The vendored unit RTL stays textually unmodified except for one documented patch
+    notes: >
+      Owner node: vendor.
+
+  - id: spec-crypto_hxi.a3
+    kind: structure
+    statement: >
+      Milestone M1 must cover only the crypto_unit ops of Zvkned, Zvknh, Zvksh, Zvksed and Zvkg; Zvkb is a separate optional milestone M2.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-scope
+      heading: "Scope and fixed decisions"
+      quote: >
+        The Zvkb bit-manip ops (``vandn``, ``vrol``, ``vror``, ``vbrev8``, ``vrev8``) are **not** in |unit|
+    notes: >
+      Owner node: wrapper.
+
+  - id: spec-crypto_hxi.a4
+    kind: structure
+    statement: >
+      A single crypto_pkg must replace ara_pkg, rvv_pkg and riscv_pkg.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-scope
+      heading: "Scope and fixed decisions"
+      quote: >
+        One ``crypto_pkg`` replaces ``ara_pkg``, ``rvv_pkg`` and ``riscv_pkg`` (A0.1).
+    notes: >
+      Owner node: vendor.
+
+  - id: spec-crypto_hxi.a5
+    kind: function
+    statement: >
+      The wrapper must convert between the natural-layout VRF and the Ara lane layout so the vendored RTL is unmodified.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-scope
+      heading: "Scope and fixed decisions"
+      quote: >
+        The |caracal| VRF is natural layout. The wrapper converts natural <-> Ara lane layout per 32 B beat
+    notes: >
+      Owner node: lane_perm.
+
+  - id: spec-crypto_hxi.a6
+    kind: function
+    statement: >
+      At most four crypto ops must be in flight, and the wrapper must never push to a full PE FIFO.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-scope
+      heading: "Scope and fixed decisions"
+      quote: >
+        At most **4** crypto ops are in flight
+    notes: >
+      Owner node: pe_push.
+
+  - id: spec-crypto_hxi.a7
+    kind: function
+    statement: >
+      The wrapper must track the final VRF write itself and tie off final_gnt_i and pe_vinsn_running_i.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-scope
+      heading: "Scope and fixed decisions"
+      quote: >
+        The wrapper tracks the final VRF write itself
+    notes: >
+      Owner node: wb_seq.
+
+  - id: spec-crypto_hxi.a8
+    kind: function
+    statement: >
+      vl or vstart not a multiple of EGS must be floored to a multiple of EGS without hanging.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-scope
+      heading: "Scope and fixed decisions"
+      quote: >
+        The wrapper floors
+        both to a multiple of EGS and never hangs
+    notes: >
+      Owner node: decode.
+
+  - id: spec-crypto_hxi.a9
+    kind: function
+    statement: >
+      Every member of the destination group must be written back with fully formed data, merging old vd under the unit byte strobes.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-scope
+      heading: "Scope and fixed decisions"
+      quote: >
+        every member of the destination group must be written with fully formed data
+    notes: >
+      Owner node: wb_seq.
+
+  - id: spec-crypto_hxi.b1
+    kind: structure
+    statement: >
+      The top module must be tt_crypto_cii_wrapper_top with the listed sub-blocks.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-hier
+      heading: "Module hierarchy and file list"
+      quote: >
+        tt_crypto_cii_wrapper_top                      (src/main/sv/v4/crypto/)
+    notes: >
+      Owner node: wrapper.
+
+  - id: spec-crypto_hxi.b2
+    kind: structure
+    statement: >
+      The wrapper and the vendored tree must live under src/main/sv/v4/crypto/.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-hier
+      heading: "Module hierarchy and file list"
+      quote: >
+        Files, all under ``generators/boom/src/main/sv/v4/crypto/``
+    notes: >
+      Owner node: wrapper.
+
+  - id: spec-crypto_hxi.c1
+    kind: interface
+    statement: >
+      The port list must match tt_vpu_cii_wrapper_top; the coprocessor is reached through the separate shim tt_cii_host_wrap_crypto, not a generate in tt_cii_host_wrap.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-ports
+      heading: "Ports of ``tt_crypto_cii_wrapper_top``"
+      quote: >
+        The port list is identical to ``tt_vpu_cii_wrapper_top``
+    notes: >
+      Owner node: wrapper.
+
+  - id: spec-crypto_hxi.c2
+    kind: interface
+    statement: >
+      Writeback dst_kind must always be VEC with vxsat and fflags zero; the reuse hint is ignored.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-ports
+      heading: "Ports of ``tt_crypto_cii_wrapper_top``"
+      quote: >
+        ``dst_kind`` is
+        always ``CII_DST_VEC``
+    notes: >
+      Owner node: wrapper.
+
+  - id: spec-crypto_hxi.d1
+    kind: structure
+    statement: >
+      The pipeline must have the stages S_FETCH, S_DEC, S_REQ, S_DRAIN, S_EX, S_WB with valid/ready handshakes.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-pipe
+      heading: "Pipeline: stages, state and handshakes"
+      quote: >
+        The six-stage shape of ``tt_vpu_cii_wrapper_pipelined_top`` is kept
+    notes: >
+      Owner node: wrapper.
+
+  - id: spec-crypto_hxi.d2
+    kind: function
+    statement: >
+      S_DEC must fire only when a slot is free and must allocate the slot and write the op table entry.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-pipe
+      heading: "Pipeline: stages, state and handshakes"
+      quote: >
+        Fires into S_REQ only when a **slot** is free (``inflight < 4``)
+    notes: >
+      Owner node: wrapper.
+
+  - id: spec-crypto_hxi.d3
+    kind: structure
+    statement: >
+      The slot number must double as the unit instruction id, with NrVInsn equal to 4.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-pipe
+      heading: "Pipeline: stages, state and handshakes"
+      quote: >
+        The slot number doubles as the unit's instruction ``id`` (``NrVInsn=4``)
+    notes: >
+      Owner node: wrapper.
+
+  - id: spec-crypto_hxi.d4
+    kind: structure
+    statement: >
+      S_DRAIN must deliver directly into the unit operand registers with no wrapper operand staging buffers.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-pipe
+      heading: "Pipeline: stages, state and handshakes"
+      quote: >
+        so the wrapper needs no
+        operand staging buffers
+    notes: >
+      Owner node: steer.
+
+  - id: spec-crypto_hxi.e1
+    kind: function
+    statement: >
+      A crypto op must be recognised only for opcode 0x77, funct3 010 and vm equal to 1.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-decode
+      heading: "Decode: instruction to ``pe_req_t``"
+      quote: >
+        A crypto op is recognised iff ``insn[6:0]==7'h77``, ``insn[14:12]==3'b010`` and
+        ``insn[25]==1`` (``vm``).
+    notes: >
+      Owner node: decode.
+
+  - id: spec-crypto_hxi.e2
+    kind: function
+    statement: >
+      The decode must map each Zvk encoding to the ara_op_e value in the table with the stated EGS and SEW.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-decode
+      heading: "Decode: instruction to ``pe_req_t``"
+      quote: >
+        **``pe_req_t`` field map**
+    notes: >
+      Owner node: decode.
+
+  - id: spec-crypto_hxi.e3
+    kind: function
+    statement: >
+      Any encoding not in the table must be treated as unrecognized.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-decode
+      heading: "Decode: instruction to ``pe_req_t``"
+      quote: >
+        Any ``(funct6, vs1)`` not in the table, ``funct3!=010`` or ``vm==0`` is **unrecognized**
+    notes: >
+      Owner node: decode.
+
+  - id: spec-crypto_hxi.e4
+    kind: structure
+    statement: >
+      The ara_op_e enum order must be preserved because the unit range tests depend on it.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-decode
+      heading: "Decode: instruction to ``pe_req_t``"
+      quote: >
+        The enum **order** is fixed (A0.1)
+    notes: >
+      Owner node: vendor.
+
+  - id: spec-crypto_hxi.e5
+    kind: function
+    statement: >
+      pe_req.scalar_op must be the zero-extended 5-bit uimm field.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-decode
+      heading: "Decode: instruction to ``pe_req_t``"
+      quote: >
+        ``{3'b0, insn[19:15]}`` zero-extended
+    notes: >
+      Owner node: decode.
+
+  - id: spec-crypto_hxi.e6
+    kind: function
+    statement: >
+      pe_req.vstart must be vstart floored to EGS and pe_req.vl must be the remaining count vl_f minus vstart_f.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-decode
+      heading: "Decode: instruction to ``pe_req_t``"
+      quote: >
+        **The remaining count** ``nelem = vl_f - vstart_f``
+    notes: >
+      Owner node: decode.
+
+  - id: spec-crypto_hxi.e7
+    kind: function
+    statement: >
+      Decode must derive argB, eg_len, EM, M0, M1 and nb as specified.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-decode
+      heading: "Decode: instruction to ``pe_req_t``"
+      quote: >
+        **Derived quantities** (decode, one cycle)
+    notes: >
+      Owner node: decode.
+
+  - id: spec-crypto_hxi.e8
+    kind: function
+    statement: >
+      An op with eg_len equal to zero or an illegal SEW/LMUL combination must bypass the unit and write the old vd to every member.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-decode
+      heading: "Decode: instruction to ``pe_req_t``"
+      quote: >
+        **Bypass**: not pushed to the unit.
+    notes: >
+      Owner node: decode.
+
+  - id: spec-crypto_hxi.e9
+    kind: function
+    statement: >
+      An unrecognized op, including a Zvkb op with ENABLE_ZVKB=0, must complete as a bypass copy of every vd member with last on the final beat and raise a simulation error.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-decode
+      heading: "Decode: instruction to ``pe_req_t``"
+      quote: >
+        Same as bypass: the full member set of ``vd``
+    notes: >
+      Owner node: wb_seq.
+
+  - id: spec-crypto_hxi.f1
+    kind: function
+    statement: >
+      Old vd must be pulled with the STALE_VD slot for every member 0..EM-1 of every non-unrecognized op.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-pull
+      heading: "Operand pull plan"
+      quote: >
+        It is always pulled for **every**
+        member ``0..EM-1`` of the group
+    notes: >
+      Owner node: req_seq.
+
+  - id: spec-crypto_hxi.f2
+    kind: function
+    statement: >
+      For ops that read vd as a source, the same pulled beat must feed the unit vd operand and the ring, and nothing is pulled twice.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-pull
+      heading: "Operand pull plan"
+      quote: >
+        the **same pulled beat** feeds the unit's ``vd`` operand
+    notes: >
+      Owner node: steer.
+
+  - id: spec-crypto_hxi.f3
+    kind: function
+    statement: >
+      The .vs forms must pull exactly one VS2 beat at member 0.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-pull
+      heading: "Operand pull plan"
+      quote: >
+        **1 beat**, member 0
+    notes: >
+      Owner node: req_seq.
+
+  - id: spec-crypto_hxi.f4
+    kind: function
+    statement: >
+      The request program must be phases A, B and C in ascending member order with the lane assignments specified.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-pull
+      heading: "Operand pull plan"
+      quote: >
+        Per op, three phases in ascending member order
+    notes: >
+      Owner node: req_seq.
+
+  - id: spec-crypto_hxi.f5
+    kind: function
+    statement: >
+      Leading and trailing copy members must be pulled three per request beat in ascending lane order.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-pull
+      heading: "Operand pull plan"
+      quote: >
+        **three members per beat**
+    notes: >
+      Owner node: req_seq.
+
+  - id: spec-crypto_hxi.f6
+    kind: structure
+    statement: >
+      S_REQ must push one ordering FIFO entry per request beat sent, holding slot and per-lane kind and to_unit.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-pull
+      heading: "Operand pull plan"
+      quote: >
+        S_REQ pushes one ``cry_ord_t`` (depth 16)
+    notes: >
+      Owner node: req_seq.
+
+  - id: spec-crypto_hxi.f7
+    kind: function
+    statement: >
+      S_REQ must stall while 16 request beats are outstanding.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-pull
+      heading: "Operand pull plan"
+      quote: >
+        S_REQ stalls while ``outstanding == 16``
+    notes: >
+      Owner node: req_seq.
+
+  - id: spec-crypto_hxi.f8
+    kind: function
+    statement: >
+      Request order must be a topological order of consumption so that in-order delivery cannot deadlock.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-pull
+      heading: "Operand pull plan"
+      quote: >
+        **Liveness invariant I1.**
+    notes: >
+      Owner node: wrapper.
+
+  - id: spec-crypto_hxi.g1
+    kind: function
+    statement: >
+      nat2lane and lane2nat must implement the stated per-SEW permutation for four lanes.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-lanes
+      heading: "Lane slicing and reassembly"
+      quote: >
+        ``lane[l] = { n[32*(l+4) +: 32], n[32*l +: 32] }``
+    notes: >
+      Owner node: lane_perm.
+
+  - id: spec-crypto_hxi.g2
+    kind: function
+    statement: >
+      The permutation must use the SEW of the beat own op.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-lanes
+      heading: "Lane slicing and reassembly"
+      quote: >
+        The SEW used is that of the **beat's own op**
+    notes: >
+      Owner node: steer.
+
+  - id: spec-crypto_hxi.g3
+    kind: function
+    statement: >
+      For .vs ops the wrapper must deliver the beat with EG0 copied into both halves.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-lanes
+      heading: "Lane slicing and reassembly"
+      quote: >
+        ``{EG0, EG0}``
+    notes: >
+      Owner node: steer.
+
+  - id: spec-crypto_hxi.g4
+    kind: function
+    statement: >
+      The result member index must be crypto_result_addr minus vd, with a 6-bit vaddr_t.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-lanes
+      heading: "Lane slicing and reassembly"
+      quote: >
+        Member index =
+        ``crypto_result_addr - vd``
+    notes: >
+      Owner node: rbuf.
+
+  - id: spec-crypto_hxi.h1
+    kind: function
+    statement: >
+      S_DRAIN must pop one Src-Data beat per cycle with its ordering entry and return one dat_credit per pop.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-steer
+      heading: "S_DRAIN: delivering Src-Data"
+      quote: >
+        Returns one ``dat_credit`` per pop.
+    notes: >
+      Owner node: steer.
+
+  - id: spec-crypto_hxi.h2
+    kind: function
+    statement: >
+      Lanes of a Src-Data beat must be delivered independently, and a VDM lane must be delivered atomically to the ring and the unit.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-steer
+      heading: "S_DRAIN: delivering Src-Data"
+      quote: >
+        Delivers lanes **independently**
+    notes: >
+      Owner node: steer.
+
+  - id: spec-crypto_hxi.h3
+    kind: function
+    statement: >
+      Delivery to a unit operand must present valid on all four lanes and hold it until ready.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-steer
+      heading: "S_DRAIN: delivering Src-Data"
+      quote: >
+        holds it until ready
+    notes: >
+      Owner node: steer.
+
+  - id: spec-crypto_hxi.i1
+    kind: function
+    statement: >
+      inflight must decrement on the slot last Writeback beat, not on vinsn_done.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-exec
+      heading: "S_EX: pushing ops into the unit and in-flight limit"
+      quote: >
+        not on ``vinsn_done``
+    notes: >
+      Owner node: wrapper.
+
+  - id: spec-crypto_hxi.i2
+    kind: function
+    statement: >
+      pe_req_valid must be high for exactly one cycle per op and then low for at least one cycle.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-exec
+      heading: "S_EX: pushing ops into the unit and in-flight limit"
+      quote: >
+        **high for exactly one cycle and then low for at least one cycle**
+    notes: >
+      Owner node: pe_push.
+
+  - id: spec-crypto_hxi.i3
+    kind: function
+    statement: >
+      pe_vinsn_running_i and crypto_result_final_gnt_i must be tied to zero.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-exec
+      heading: "S_EX: pushing ops into the unit and in-flight limit"
+      quote: >
+        ``pe_vinsn_running_i = '0``
+    notes: >
+      Owner node: pe_push.
+
+  - id: spec-crypto_hxi.i4
+    kind: function
+    statement: >
+      An op must complete only when its last Writeback beat leaves.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-exec
+      heading: "S_EX: pushing ops into the unit and in-flight limit"
+      quote: >
+        An op is complete when its ``last`` Writeback beat leaves
+    notes: >
+      Owner node: wb_seq.
+
+  - id: spec-crypto_hxi.j1
+    kind: function
+    statement: >
+      The result gnt must be asserted on all lanes only when the single-entry result buffer is empty.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-wb
+      heading: "S_WB: writeback beat formation"
+      quote: >
+        ``crypto_result_gnt_i[*] = !rb_valid``
+    notes: >
+      Owner node: rbuf.
+
+  - id: spec-crypto_hxi.j2
+    kind: function
+    statement: >
+      Result capture must convert wdata and byte strobes to natural layout.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-wb
+      heading: "S_WB: writeback beat formation"
+      quote: >
+        nat_be = lane2nat(be)
+    notes: >
+      Owner node: rbuf.
+
+  - id: spec-crypto_hxi.j3
+    kind: structure
+    statement: >
+      The old-vd ring must hold one natural 256 b entry per member of every non-unrecognized op in request order.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-wb
+      heading: "S_WB: writeback beat formation"
+      quote: >
+        one entry per
+        member ``0..EM-1`` of every non-unk op
+    notes: >
+      Owner node: ring.
+
+  - id: spec-crypto_hxi.j4
+    kind: function
+    statement: >
+      The Writeback walk must process ops in slot order and members 0..EM-1, merging unit data under byte strobes for touched members.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-wb
+      heading: "S_WB: writeback beat formation"
+      quote: >
+        ``wb_data[b] = rb.be[b] ? rb.data[b] : ring.data[b]``
+    notes: >
+      Owner node: wb_seq.
+
+  - id: spec-crypto_hxi.j5
+    kind: function
+    statement: >
+      Members outside the touched range, and all members of a bypass op, must be written as a copy of the old vd.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-wb
+      heading: "S_WB: writeback beat formation"
+      quote: >
+        ``wb_data = ring.data`` (copy)
+    notes: >
+      Owner node: wb_seq.
+
+  - id: spec-crypto_hxi.j6
+    kind: function
+    statement: >
+      Every member beat must carry wr_en 1, the member offset, dst_kind VEC and last only on the final member.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-wb
+      heading: "S_WB: writeback beat formation"
+      quote: >
+        last = (m == EM-1)
+    notes: >
+      Owner node: wb_seq.
+
+  - id: spec-crypto_hxi.j7
+    kind: function
+    statement: >
+      The Writeback beat must be registered and loaded only when wb_credit_cnt is non-zero.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-wb
+      heading: "S_WB: writeback beat formation"
+      quote: >
+        only when ``wb_credit_cnt != 0``
+    notes: >
+      Owner node: wb_seq.
+
+  - id: spec-crypto_hxi.j8
+    kind: function
+    statement: >
+      Unwritten bytes must keep their old values so tail and prefix are undisturbed for any vta.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-wb
+      heading: "S_WB: writeback beat formation"
+      quote: >
+        so no
+        ``vta``/``vma`` logic exists
+    notes: >
+      Owner node: wb_seq.
+
+  - id: spec-crypto_hxi.k1
+    kind: interface
+    statement: >
+      The Issue FIFO must be 16 deep with one credit returned per pop.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-credits
+      heading: "Credit sizing for the four channels"
+      quote: >
+        ``u_iss_fifo`` depth ``CII_N_ISS_CREDITS``
+    notes: >
+      Owner node: wrapper.
+
+  - id: spec-crypto_hxi.k2
+    kind: interface
+    statement: >
+      req_credit_cnt must reset to 16, decrement per request beat and increment per credit, capped.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-credits
+      heading: "Credit sizing for the four channels"
+      quote: >
+        ``req_credit_cnt`` resets to 16
+    notes: >
+      Owner node: req_seq.
+
+  - id: spec-crypto_hxi.k3
+    kind: interface
+    statement: >
+      The Src-Data FIFO must be 16 deep and must never overflow.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-credits
+      heading: "Credit sizing for the four channels"
+      quote: >
+        The outstanding bound (16) makes overflow impossible
+    notes: >
+      Owner node: steer.
+
+  - id: spec-crypto_hxi.k4
+    kind: interface
+    statement: >
+      wb_credit_cnt must reset to 16 and be capped.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-credits
+      heading: "Credit sizing for the four channels"
+      quote: >
+        ``wb_credit_cnt`` as above
+    notes: >
+      Owner node: wb_seq.
+
+  - id: spec-crypto_hxi.l1
+    kind: function
+    statement: >
+      Credit counters must reset to full.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-kill
+      heading: "Reset, kill and flush"
+      quote: >
+        **full** (16)
+    notes: >
+      Owner node: wrapper.
+
+  - id: spec-crypto_hxi.l2
+    kind: function
+    statement: >
+      The wrapper must have no kill input and must drain killed ops to completion like live ops, including the last beat.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-kill
+      heading: "Reset, kill and flush"
+      quote: >
+        The wrapper has **no kill input**
+    notes: >
+      Owner node: wrapper.
+
+  - id: spec-crypto_hxi.l3
+    kind: function
+    statement: >
+      The datapath must have no data-dependent control flow so don't-care data cannot hang it.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-kill
+      heading: "Reset, kill and flush"
+      quote: >
+        Nothing in |unit| or the wrapper has data-dependent control flow
+    notes: >
+      Owner node: wrapper.
+
+  - id: spec-crypto_hxi.l4
+    kind: function
+    statement: >
+      The wrapper must never drop a request, a data beat or a last beat.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-kill
+      heading: "Reset, kill and flush"
+      quote: >
+        The wrapper never drops a request, a data beat or a ``last`` beat
+    notes: >
+      Owner node: wrapper.
+
+  - id: spec-crypto_hxi.m1
+    kind: structure
+    statement: >
+      NrVInsn must be 4 and MAXVL must equal VLEN.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-vendor
+      heading: "Vendoring and the counter patch"
+      quote: >
+        ``NrVInsn = 4`` (id width 2)
+    notes: >
+      Owner node: vendor.
+
+  - id: spec-crypto_hxi.m2
+    kind: function
+    statement: >
+      Patch 0001 must widen the four byte-counter declaration lines to $clog2(MAXVL)+1.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-vendor
+      heading: "Vendoring and the counter patch"
+      quote: >
+        The patch widens to ``$clog2(MAXVL)+1``
+    notes: >
+      Owner node: vendor.
+
+  - id: spec-crypto_hxi.n1
+    kind: timing
+    statement: >
+      One LMUL=1 op must complete in about 20 cycles issue to last.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-perf
+      heading: "Performance expectations"
+      quote: >
+        about 20 cycles
+    notes: >
+      Owner node: wrapper.
+
+  - id: spec-crypto_hxi.n2
+    kind: timing
+    statement: >
+      A dependent AES round at LMUL=1 must take about 25-30 cycles.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-perf
+      heading: "Performance expectations"
+      quote: >
+        about 25-30 cycles per round at LMUL=1
+    notes: >
+      Owner node: wrapper.
+
+  - id: spec-crypto_hxi.o1
+    kind: structure
+    statement: >
+      ENABLE_ZVKB must be driven from hxi1Zvkb, default 0, and a Zvkb op reaching a wrapper with it 0 must never execute as garbage.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-m2
+      heading: "Milestone M2: Zvkb bit-manip in the wrapper"
+      quote: >
+        the wrapper never executes it as garbage
+    notes: >
+      Owner node: zvkb.
+
+  - id: spec-crypto_hxi.o2
+    kind: function
+    statement: >
+      The Zvkb ALU must be combinational on a natural-layout 256 b member with a byte-merge against old vd over [vstart, vl).
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-m2
+      heading: "Milestone M2: Zvkb bit-manip in the wrapper"
+      quote: >
+        ``wb_data[b] = active[b] ? out[b] : old[b]``
+    notes: >
+      Owner node: zvkb.
+
+  - id: spec-crypto_hxi.o3
+    kind: function
+    statement: >
+      A .vx operand must be pulled once with the SCALAR slot on lane 2 of the first phase-B beat.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-m2
+      heading: "Milestone M2: Zvkb bit-manip in the wrapper"
+      quote: >
+        pulls ``SCALAR`` (op_id 5, member 0) once, on lane 2 of the first phase-B beat
+    notes: >
+      Owner node: zvkb.
+
+  - id: spec-crypto_hxi.c3
+    kind: interface
+    statement: >
+      Port 1 must use only three Src-Request lanes; lane 3 must be driven CII_SRC_NONE.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-ports
+      heading: "Ports of ``tt_crypto_cii_wrapper_top``"
+      quote: >
+        req_data[3]`` is driven ``CII_SRC_NONE``
+    notes: >
+      Owner node: wrapper.
+
+  - id: spec-crypto_hxi.c4
+    kind: structure
+    statement: >
+      Port 1 must be reached through the distinct SV shim tt_cii_host_wrap_crypto, a sibling of tt_cii_host_wrap, which stays unchanged.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-shim
+      heading: "Host shim ``tt_cii_host_wrap_crypto``"
+      quote: >
+        a **separate** flattening wrapper, a sibling of ``tt_cii_host_wrap``
+    notes: >
+      Owner node: shim.
+
+  - id: spec-crypto_hxi.c5
+    kind: function
+    statement: >
+      The shim must drive Src-Request lane 3 to zero, take active-high core_reset and assert ENABLE_ZVKB equals hxi1Zvkb.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-shim
+      heading: "Host shim ``tt_cii_host_wrap_crypto``"
+      quote: >
+        drives Src-Request lane 3 to zero
+    notes: >
+      Owner node: shim.
+
+  - id: spec-crypto_hxi.p1
+    kind: function
+    statement: >
+      The standalone TB must model the host faithfully and poison the renamed destination so unwritten bytes are caught.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-tests
+      heading: "Test plan hooks (standalone testbench)"
+      quote: >
+        initialised
+        with a poison pattern so unwritten bytes are caught
+    notes: >
+      Owner node: tb.
+
+  - id: spec-crypto_hxi.p2
+    kind: function
+    statement: >
+      The directed cases T1 to T16 must be implemented.
+    source:
+      file: docs_caracal/src/crypto-hxi.rst
+      anchor: crypto-tests
+      heading: "Test plan hooks (standalone testbench)"
+      quote: >
+        Directed cases:
+    notes: >
+      Owner node: tb.
+
+coverage:
+
+  - file: docs_caracal/src/crypto-hxi.rst
+    heading: "Crypto HXI Coprocessor (Marian Zvk wrapper)"
+    skipped: title
+
+  - file: docs_caracal/src/crypto-hxi.rst
+    anchor: crypto-scope
+    heading: "Scope and fixed decisions"
+    reqs: [spec-crypto_hxi.a1, spec-crypto_hxi.a2, spec-crypto_hxi.a3, spec-crypto_hxi.a4, spec-crypto_hxi.a5, spec-crypto_hxi.a6, spec-crypto_hxi.a7, spec-crypto_hxi.a8, spec-crypto_hxi.a9]
+
+  - file: docs_caracal/src/crypto-hxi.rst
+    anchor: crypto-hier
+    heading: "Module hierarchy and file list"
+    reqs: [spec-crypto_hxi.b1, spec-crypto_hxi.b2]
+
+  - file: docs_caracal/src/crypto-hxi.rst
+    anchor: crypto-ports
+    heading: "Ports of ``tt_crypto_cii_wrapper_top``"
+    reqs: [spec-crypto_hxi.c1, spec-crypto_hxi.c2, spec-crypto_hxi.c3]
+
+  - file: docs_caracal/src/crypto-hxi.rst
+    anchor: crypto-pipe
+    heading: "Pipeline: stages, state and handshakes"
+    reqs: [spec-crypto_hxi.d1, spec-crypto_hxi.d2, spec-crypto_hxi.d3, spec-crypto_hxi.d4]
+
+  - file: docs_caracal/src/crypto-hxi.rst
+    anchor: crypto-decode
+    heading: "Decode: instruction to ``pe_req_t``"
+    reqs: [spec-crypto_hxi.e1, spec-crypto_hxi.e2, spec-crypto_hxi.e3, spec-crypto_hxi.e4, spec-crypto_hxi.e5, spec-crypto_hxi.e6, spec-crypto_hxi.e7, spec-crypto_hxi.e8, spec-crypto_hxi.e9]
+
+  - file: docs_caracal/src/crypto-hxi.rst
+    anchor: crypto-pull
+    heading: "Operand pull plan"
+    reqs: [spec-crypto_hxi.f1, spec-crypto_hxi.f2, spec-crypto_hxi.f3, spec-crypto_hxi.f4, spec-crypto_hxi.f5, spec-crypto_hxi.f6, spec-crypto_hxi.f7, spec-crypto_hxi.f8]
+
+  - file: docs_caracal/src/crypto-hxi.rst
+    anchor: crypto-lanes
+    heading: "Lane slicing and reassembly"
+    reqs: [spec-crypto_hxi.g1, spec-crypto_hxi.g2, spec-crypto_hxi.g3, spec-crypto_hxi.g4]
+
+  - file: docs_caracal/src/crypto-hxi.rst
+    anchor: crypto-steer
+    heading: "S_DRAIN: delivering Src-Data"
+    reqs: [spec-crypto_hxi.h1, spec-crypto_hxi.h2, spec-crypto_hxi.h3]
+
+  - file: docs_caracal/src/crypto-hxi.rst
+    anchor: crypto-exec
+    heading: "S_EX: pushing ops into the unit and in-flight limit"
+    reqs: [spec-crypto_hxi.i1, spec-crypto_hxi.i2, spec-crypto_hxi.i3, spec-crypto_hxi.i4]
+
+  - file: docs_caracal/src/crypto-hxi.rst
+    anchor: crypto-wb
+    heading: "S_WB: writeback beat formation"
+    reqs: [spec-crypto_hxi.j1, spec-crypto_hxi.j2, spec-crypto_hxi.j3, spec-crypto_hxi.j4, spec-crypto_hxi.j5, spec-crypto_hxi.j6, spec-crypto_hxi.j7, spec-crypto_hxi.j8]
+
+  - file: docs_caracal/src/crypto-hxi.rst
+    anchor: crypto-credits
+    heading: "Credit sizing for the four channels"
+    reqs: [spec-crypto_hxi.k1, spec-crypto_hxi.k2, spec-crypto_hxi.k3, spec-crypto_hxi.k4]
+
+  - file: docs_caracal/src/crypto-hxi.rst
+    anchor: crypto-kill
+    heading: "Reset, kill and flush"
+    reqs: [spec-crypto_hxi.l1, spec-crypto_hxi.l2, spec-crypto_hxi.l3, spec-crypto_hxi.l4]
+
+  - file: docs_caracal/src/crypto-hxi.rst
+    anchor: crypto-vendor
+    heading: "Vendoring and the counter patch"
+    reqs: [spec-crypto_hxi.m1, spec-crypto_hxi.m2]
+
+  - file: docs_caracal/src/crypto-hxi.rst
+    anchor: crypto-perf
+    heading: "Performance expectations"
+    reqs: [spec-crypto_hxi.n1, spec-crypto_hxi.n2]
+
+  - file: docs_caracal/src/crypto-hxi.rst
+    anchor: crypto-m2
+    heading: "Milestone M2: Zvkb bit-manip in the wrapper"
+    reqs: [spec-crypto_hxi.o1, spec-crypto_hxi.o2, spec-crypto_hxi.o3]
+
+  - file: docs_caracal/src/crypto-hxi.rst
+    anchor: crypto-shim
+    heading: "Host shim ``tt_cii_host_wrap_crypto``"
+    reqs: [spec-crypto_hxi.c4, spec-crypto_hxi.c5]
+
+  - file: docs_caracal/src/crypto-hxi.rst
+    anchor: crypto-tests
+    heading: "Test plan hooks (standalone testbench)"
+    reqs: [spec-crypto_hxi.p1, spec-crypto_hxi.p2]
+
+  - file: docs_caracal/src/crypto-hxi.rst
+    anchor: crypto-open
+    heading: "Open items and escalations"
+    skipped: open items and cross-spec escalations, not requirements

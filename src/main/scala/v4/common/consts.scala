@@ -142,6 +142,9 @@ trait ScalarOpConstants
   val FC_FDV  = 7
   val FC_I2F  = 8
   val FC_F2I  = 9
+  //@req-spec-hxi2.a4
+  //@req-spec-hxi2.a3
+  val FC_HXI1 = FC_FDV
 
   def NullMicroOp(implicit p: Parameters) = 0.U.asTypeOf(new boom.v4.common.MicroOp)
 }

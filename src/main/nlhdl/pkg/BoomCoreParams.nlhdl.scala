@@ -240,6 +240,15 @@ from Tenstorrent Inc.
   delta, which is NOT gated (a constants trait has no Parameters in scope).
   If gate (f) ever fails, that is the first thing to check, and the fallback
   is to make IQ_SZ derived — which would in turn have to be declared here.
+
+  ---- HXI2 DELTA (dual-HXI, docs_caracal/src/hxi2.rst; elaborated only when `usingHxi2`) ----
+
+//@req-spec-hxi2.a15
+Re-export from `BoomCoreParams` the dual-HXI quantities of `VectorParams`: `numHxi`,
+`usingHxi2` (`usingRVV && vector.get.numHxi == 2`), `hxi1Zvkb`, and the derived
+`numVecWbPorts` and `numVecClrPorts`, on the same trait that already re-exports
+`numVlWakeupPorts`. With `vector = None` or `numHxi = 1` they are 1, false, false,
+3 and 3. No require beyond those already in `VectorParams`.
   <|end_logic|>
 
 <|end_module|>
@@ -329,4 +338,7 @@ Instantiates nothing. Its dependents include BoomConfigMixins and, through
       usingRVV, vectorParams, and the re-exported vector sizes and sub-flags
       listed in the logic section.
     Nothing is widened and nothing is removed.
+
+  HXI2 addition, in scope: five re-exported `val`s on the existing derived-values trait.
+  Must not regress: every existing derived value; with `numHxi = 1` no value changes.
 <|end_edit_scope|>

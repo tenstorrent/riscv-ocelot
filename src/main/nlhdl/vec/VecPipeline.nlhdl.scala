@@ -178,6 +178,16 @@ glossary.rst `glossary-terms`; execution.rst `execution-pipelines`,
 
   Require `usingRVV` at the top of this module's elaboration and nowhere inside
   it: the gate is instance existence, checked once.
+
+  ---- HXI2 DELTA (`usingHxi2` only) ----
+
+//@req-spec-hxi2.a8
+Everything in this delta exists only when `usingHxi2` (a Scala `Boolean`): the `cii1` instance, `fu_types` concatenation,
+grant fan-out, the shared-read request muxes, lane 3 of the group-done and clear networks, VRF R9-R11 and W3. At
+`numHxi = 1` none of it is elaborated or tied off.
+
+//@req-spec-hxi2.a9
+At `numHxi = 1` the elaborated design is netlist-identical to the pre-feature design under the gate (f) normalizations.
   <|end_parameters|>
 
   <|begin_ports|>
@@ -1115,6 +1125,74 @@ glossary.rst `glossary-terms`; execution.rst `execution-pipelines`,
     FIELD IT SELECTED (`vtmp_rdy` when the select took `pvtmp`, `vs3_rdy`
     otherwise), so the receiving slot's identical select reads it back after a
     collapse move.
+
+  ---- HXI2 DELTA (dual-HXI, docs_caracal/src/hxi2.rst; elaborated only when `usingHxi2`) ----
+
+//@req-spec-hxi2.e2
+Instantiate port 0 as `cii` with `VecCiiHost(hxiId = 0, numSrcLanes = 4, speculative = srcReuse, coprocKind = "vpu")` and,
+only when `usingHxi2`, port 1 as `cii1` with `(hxiId = 1, numSrcLanes = 3, speculative = false, coprocKind = "crypto")`. Two
+NAMED instances, not a `Vec`, so the port-0 instance and signal names are unchanged.
+
+//@req-spec-hxi2.d1
+Port-1 uOPs are dispatched to the shared `iq_v_alu` with the port-0 uOPs. There is no new queue, no new `dis_vec_*` lane
+group, no `IssueParams` change, no `IQ_SZ` change and no `VlRegFile` port.
+
+//@req-spec-hxi2.d2
+`iq_v_alu.io.fu_types(0)` becomes the concatenation of two per-port advertisements: bit `FC_ALU` from `cii.io.fu_types` and
+bit `FC_HXI1` from `cii1.io.fu_types`; all other bits are zero. At `numHxi = 1` it is `cii.io.fu_types` as today.
+
+//@req-spec-hxi2.d5
+The grant `iq_v_alu.iss_uops(0)` is fanned combinationally to both hosts' `iss` inputs. Each host accepts it only when
+`hxi_id` matches its own id (VecCiiIssue); exactly one host accepts any grant.
+
+//@req-spec-hxi2.d6
+The scalar INT read lane 4 request, the FP read lane request, the `vlrf.R_exe(2)` `pvl` read request and the CSR reads
+(`vstart`, `vxrm`, `frm`) are SHARED. One grant per cycle means at most one requester, so each request is the OR (a
+mux by the accepting port) of the two hosts' requests, and each response is broadcast to both hosts, each consuming it
+only through its own registered stage valid. Zvkb `.vx` therefore needs no extra INT lane, and no `VlRegFile` port is
+added. The FP request comes from `cii` only (port 1 reads no FP scalar).
+
+//@req-spec-hxi2.f9
+`cii1` drives its three VRF read requests (R9-R11) valid every cycle, the same convention as R5-R8.
+
+//@req-spec-hxi2.f10
+`cii1` has its own R9-R11 and W3; `cii`'s R5-R8 and W2 are not shared with it. The sharing alternative is rejected: the
+SV wrapper pops Writeback and Src-Request unconditionally.
+
+//@req-spec-hxi2.g1
+Group-done lane order is fixed: lane 0 `vlsu`'s LCB, lane 1 `cii.group_done`, lane 2 `vlsu`'s VecGroupCopy, lane 3
+`cii1.group_done`. `numVecWbPorts` is 3 + (numHxi - 1) and lanes 0-2 are unchanged.
+
+//@req-spec-hxi2.g2
+Every consumer asserts that its matcher width equals the connected group-done length (`iq_v_load`, `iq_v_store`, `iq_v_alu`,
+`vec_rename`'s clear side); the check follows `numVecWbPorts` by name.
+
+//@req-spec-hxi2.g3
+`vec_clr_bsy` is one lane per producer in the same order, `numVecClrPorts` lanes, never arbitrated: each lane's clear is
+derived from that lane's group-done (a lost clear is unrecoverable because the tag frees in the same cycle).
+
+//@req-spec-hxi2.g4
+Lane 3 is the union of `cii1.group_done`'s `rob_idx` and `cii1.clr_rob`, with the implication `group_done.valid ->
+clr_rob.valid` and the same `rob_idx` in the same cycle (never an equality), repeated from lane 1. `vec_rob_flags(3)` is
+tied to zero.
+
+//@req-spec-hxi2.i1
+`cii1` has no D$, TLB or LSQ port and is not a member of `lsu_vec`; the only shared resource with `vlsu` is the VRF, whose port
+partition keeps them independent.
+
+//@req-spec-hxi2.i3
+`csr_vs_dirty` is unchanged: it is commit-sourced and `is_vec` is set on port-1 uOPs.
+
+//@req-spec-hxi2.j1
+Regeneration order (hxi2.rst `hxi2-nodes`): children before parents. This node is generated after every node it
+instantiates (VecCiiHost and its children, VecIssueUnit, VecRegFile, VecRenameSpace, VecDecode).
+
+  ---- HEAD RECONCILIATION (members present in the committed generated file; a regeneration must keep them) ----
+
+`q.io.live_busytable := vec_rename.io.live_busytable` for each of `iq_v_load`, `iq_v_store`, `iq_v_alu`. `cii.io.iss_presquash_valid :=
+iq_v_alu.io.iss_uops_presquash_valid(0)` (at `usingHxi2` each host's input is that value AND the `hxi_id` match for that host). The VRF
+connection is two local helpers, `vrfRead(port, req)` (drives `vrf.io.read(port)` from a `Valid[UInt]` request) and `vrfWrite(port, w)`
+(drives `vrf.io.write(port)` from a `Valid[VecLsuVrfWrite]`); the LSU takes R0-R4 and W0 (+W1 when `lsuWidth = 2`).
   <|end_logic|>
 
 <|end_module|>

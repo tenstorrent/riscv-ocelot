@@ -95,6 +95,16 @@ from Tenstorrent Inc.
   parent (VecCiiHost) instantiation, not in a local `Bool`, so a vectors-off
   build emits no instance at all and stays bit-identical to pre-Caracal BOOM v4.
   The gate is BOOM's `usingRVV`, not rocket's `usingVector`.
+
+  ---- HXI2 DELTA (`usingHxi2` only) ----
+
+//@req-spec-hxi2.a20
+//@req-spec-hxi2.e19
+`numSrcLanes` is a constructor parameter bound per port by `VecCiiHost`: 4 for port 0, 3 for port 1. The
+hard `require(numSrcLanes == 4)` is replaced by `require(numSrcLanes == (if (hxiId == 0) 4 else 3))`, with
+`hxiId` a new constructor parameter (default 0). Port 0 keeps the constant 4 it has today, so its
+generated text is unchanged in effect. The port-1 flat bundle remains 4 lanes wide (`CiiHostIO`); lane 3
+of `src_req` is ignored and lane 3 of `src_data` is driven to zero by `VecCiiHost`.
   <|end_parameters|>
 
   <|begin_ports|>
@@ -466,6 +476,43 @@ from Tenstorrent Inc.
   it needs VecTrace's tag-keyed entry point rather than the `MicroOp`-taking
   `trace` helper. Tracing the resolved PRN alongside `op_id` is what makes a
   wrong-slot bug visible in one grep.
+
+  ---- HXI2 DELTA (dual-HXI, docs_caracal/src/hxi2.rst; elaborated only when `usingHxi2`) ----
+
+//@req-spec-hxi2.f6
+Port 1 serves `VS1`, `VS2`, `VS3` and `STALE_VD` from the VRF. It never receives `VM`; a `SCALAR` request
+(Zvkb `.vx`) is served from the side table with no VRF read, exactly as on port 0.
+
+//@req-spec-hxi2.c10
+`vs2` for a `v_vs2_single` uOP is served from `pvs2_grp(op_offset)` with `op_offset` 0 only; the coprocessor
+requests that one member (hxi2.rst `hxi2-emul`). The server needs no `.vs` special case: the side-table
+entry's `pvs2_grp` simply has one valid member.
+
+//@req-spec-hxi2.f7
+Src-Data beats are returned in global `(cycle, lane)` order over the `numSrcLanes` lanes, with the same
+one-cycle registered read and ordering FIFO as port 0.
+
+//@req-spec-hxi2.f8
+The server never stalls on a VRF port: port 1's read ports R9-R11 are statically partitioned and serve no
+other client.
+
+//@req-spec-hxi2.e8
+//@req-spec-hxi2.h4
+Every Src-Request, killed or live, is answered with exactly one Src-Data beat in request order. A killed
+tag's request is popped, its credit returned, and a don't-care beat (data 0) returned with no VRF read.
+
+//@req-spec-hxi2.h2
+STALE_VD requests are served from `stale_pvdest_grp(op_offset)` per member, on any lane, as for port 0.
+The coprocessor relies on this for the old-destination merge of every member.
+
+//@req-spec-hxi2.h5
+The coprocessor must consume every Src-Data beat it requested; the host's Src-Data credit counter is
+per port and would otherwise stall only that port.
+
+  ---- HEAD RECONCILIATION (members present in the committed generated file; a regeneration must keep them) ----
+
+`class VecCiiSrcCtrl {valid, sel(2), scalar(vecELen)}` is the per-lane control register carried alongside the one-cycle VRF read: `sel`
+chooses VRF data, the scalar value or the don't-care zero beat.
   <|end_logic|>
 
 <|end_module|>

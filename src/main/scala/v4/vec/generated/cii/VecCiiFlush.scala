@@ -51,9 +51,13 @@ class VecCiiFlushIO(val nTags: Int)(implicit p: Parameters) extends BoomBundle
 
 class VecCiiFlush(
   val nTags:         Int = 16,
-  val drainWatchdog: Int = 8192)
+  val drainWatchdog: Int = 8192,
+  speculativeArg:    Option[Boolean] = None)
   (implicit p: Parameters) extends BoomModule
 {
+  //@req-spec-hxi2.e7
+  val speculative: Boolean = speculativeArg.getOrElse(srcReuse)
+
   require(usingRVV, "VecCiiFlush: elaborated only under usingRVV (never rocket's usingVector)")
   require(nTags == (1 << ciiTagBits),
     s"VecCiiFlush: nTags ($nTags) must equal 1 << ciiTagBits (${1 << ciiTagBits}), matching VecCiiTagTable's nTags")
@@ -70,7 +74,7 @@ class VecCiiFlush(
 
   val allocMask = Mux(io.alloc.valid, UIntToOH(io.alloc.bits, nTags), 0.U(nTags.W))
 
-  if (!srcReuse) {
+  if (!speculative) {
     assert(!io.alloc.valid || io.alloc_br_mask === 0.U,
       "VecCiiFlush: alloc_br_mask must be 0 on every allocation -- IQ_V_ALU's past-PNR gate forbids an unresolved older branch")
   }
@@ -89,7 +93,7 @@ class VecCiiFlush(
   assert(!io.alloc.valid || !io.tag_valid(io.alloc.bits),
     "VecCiiFlush: alloc.valid on a tag whose tag_valid bit is already set (reallocation during drain)")
 
-  if (!srcReuse) {
+  if (!speculative) {
     assert((io.tag_killed & ~io.tag_valid & ~allocMask) === 0.U,
       "VecCiiFlush: tag_killed set while tag_valid is clear outside the allocation cycle -- validity cleared without clearing kill")
   }

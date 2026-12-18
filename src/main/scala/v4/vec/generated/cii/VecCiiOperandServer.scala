@@ -47,12 +47,17 @@ class VecCiiOperandServerIO(val numSrcLanes: Int)(implicit p: Parameters) extend
 
 class VecCiiOperandServer(
   val numSrcLanes:    Int = 4,
-  val srcReadLatency: Int = 1)
+  val srcReadLatency: Int = 1,
+  //@req-spec-hxi2.a20
+  //@req-spec-hxi2.e19
+  val hxiId:          Int = 0)
   (implicit p: Parameters) extends BoomModule
 {
   require(usingRVV, "VecCiiOperandServer: elaborated only under usingRVV (never rocket's usingVector)")
-  require(numSrcLanes == 4,
-    s"VecCiiOperandServer: numSrcLanes ($numSrcLanes) must equal CII_NUM_SRC_REQ = CII_NUM_SRC_DAT_RSP = 4")
+  //@req-spec-hxi2.a20
+  //@req-spec-hxi2.e19
+  require(numSrcLanes == (if (hxiId == 0) 4 else 3),
+    s"VecCiiOperandServer: numSrcLanes ($numSrcLanes) must equal CII_NUM_SRC_REQ = CII_NUM_SRC_DAT_RSP = 4 (3 on port 1)")
   require(srcReadLatency >= 1 && srcReadLatency <= 2,
     s"VecCiiOperandServer: srcReadLatency ($srcReadLatency) must be 1..2")
 

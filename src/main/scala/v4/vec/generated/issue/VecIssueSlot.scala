@@ -302,7 +302,8 @@ class VecIssueSlot(
   rdy_vs1.io.prns    := track_uop.pvs1.get
   rdy_vs1.io.members.get := track_uop.v_emul.get
   rdy_vs2.io.prns    := track_uop.pvs2.get
-  rdy_vs2.io.members.get := track_uop.v_emul.get
+  //@req-spec-hxi2.c8
+  rdy_vs2.io.members.get := (if (usingHxi2 && isAluSlot) Mux(track_uop.v_vs2_single.get, 1.U, track_uop.v_emul.get) else track_uop.v_emul.get)
   rdy_vm.io.prns     := VecInit(track_uop.pvm.get)
 
   //@req-spec-issue.g29
@@ -585,8 +586,26 @@ class VecIssueSlot(
       val brResolved  = (next_uop.br_mask === 0.U) && !killed
       val gateTerm    = Mux(strictPnr, pastPnrTerm, brResolved)
       eligible := request && (gateTerm || !gateOn)
+      if (usingHxi2 && isAluSlot) {
+        //@req-spec-hxi2.d7
+        //@req-spec-hxi2.d10
+        when (slot_uop.hxi_id.get) {
+          eligible := request && brResolved && (!strictPnr || pastPnrTerm)
+        }
+      }
     } else {
       eligible := request
+      if (usingHxi2 && isAluSlot) {
+        //@req-spec-hxi2.d7
+        when (slot_uop.hxi_id.get) {
+          eligible := request && (next_uop.br_mask === 0.U) && !killed
+        }
+      }
+    }
+    if (usingHxi2 && isAluSlot) {
+      //@req-spec-hxi2.d18
+      assert(!io.grant || !slot_uop.hxi_id.get || (next_uop.br_mask === 0.U),
+        "VecIssueSlot: a granted port-1 uop has a nonzero br_mask")
     }
   }
 

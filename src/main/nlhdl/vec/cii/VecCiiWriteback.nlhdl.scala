@@ -427,6 +427,35 @@ from Tenstorrent Inc.
   scalar-destination beat must carry `last` with `wb_dst_offset === 0` — a scalar
   destination is one register, so a second scalar beat for one tag would mean the
   VPU is writing a group into a scalar register.
+
+  ---- HXI2 DELTA (dual-HXI, docs_caracal/src/hxi2.rst; elaborated only when `usingHxi2`) ----
+
+//@req-spec-hxi2.h1
+//@req-spec-hxi2.h3
+Port-1 contract on the Writeback channel: the coprocessor emits exactly one beat per destination member
+`0 .. v_emul - 1`, each carrying a full 256-bit value (old-destination data for members or bytes it does not
+write, including the whole member set of a zero-element-group or unexecutable op), with `last` on the final
+beat. This node places each beat verbatim into `pvdest_grp(wb_dst_offset)` through its write port, which for
+port 1 is W3.
+
+//@req-spec-hxi2.e9
+A killed tag's beat is popped and the credit returned, with the VRF write, `clr_rob`, group-done and flag
+accrual suppressed, as on port 0.
+
+//@req-spec-hxi2.g7
+Port 1 carries no flags: assert that `wb_status`'s fflags and vxsat fields are zero on every port-1 beat
+(`hxiId == 1` only). `dst_kind` is always vector.
+
+//@req-spec-hxi2.h8
+`wb_status` is zero on port 1 and the flags lane is not connected to `vec_rob_flags` (lane 3 is tied to zero).
+
+The node takes `hxiId` and the write-port index as parameters; with the port-0 values it is today's module.
+Port 1 has no scalar-destination path (no INT/FP write).
+
+  ---- HEAD RECONCILIATION (members present in the committed generated file; a regeneration must keep them) ----
+
+`class VecCiiVrfWrite {addr(vecPregSz), data(vecVLen), mask(vecVLen/8)}` is the write handed to the VRF write port; `class VecCiiWbBeat
+{tag(ciiTagBits), status: CiiWbStatus}` is the beat's tag and status carried to completion.
   <|end_logic|>
 
 <|end_module|>

@@ -199,6 +199,10 @@ class MicroOp(implicit p: Parameters) extends BoomBundle
   // An OP.v is an ordinary uop with is_vec set -- not a separate bundle type,
   // so it flows decode/rename/ROB/issue on the same paths as a scalar uop.
   val is_vec              = if (usingRVV) Some(Bool()) else None
+  //@req-spec-hxi2.b8
+  val hxi_id              = if (usingRVV && usingHxi2) Some(Bool()) else None
+  //@req-spec-hxi2.c6
+  val v_vs2_single        = if (usingRVV && usingHxi2) Some(Bool()) else None
   // Segmented load/store forms: needs both the vector LSU and the CII
   // coprocessor, gating the pvtmp rendezvous allocation and two-half issue.
   val is_shared            = if (usingRVV) Some(Bool()) else None

@@ -115,6 +115,10 @@ instruction), issue.rst `cii-shared-sched`, midcore.rst `old-vd`.
   - `vill_trap` — `Bool`, this lane must raise illegal-instruction at decode. It
                   is an output because the two terms that set it are decidable
                   only here, while raising the trap is the parent's job.
+
+  ---- HEAD RECONCILIATION (members present in the committed generated file; a regeneration must keep them) ----
+
+`ls_in` is the bundle `VDecodeLsInfo {is_mem, is_load, is_store, is_whole_reg: Bool; nf: UInt(3.W)}` (raw NFIELDS-1, width of `MicroOp.v_seg_nf`).
   <|end_ports|>
 
   <|begin_logic|>
@@ -505,6 +509,18 @@ dispatch line; that is the honest cost of the ROB entry not existing yet.
   There are no unit tests in this project and validation is end-to-end VCS plus
   Whisper cosim, where a wrong decode field is first visible as a mismatch
   hundreds of cycles downstream; these two lines are what localize it.
+
+  ---- HXI2 DELTA (dual-HXI, docs_caracal/src/hxi2.rst; elaborated only when `usingHxi2`) ----
+
+//@req-spec-hxi2.b6
+//@req-spec-hxi2.b25
+When `usingHxi2`, this module must NOT recognize the Zvkb OP-V encodings as arithmetic: vandn,
+vrol, vror with funct3 OPIVV/OPIVX, vror.vi, vbrev8.v and vrev8.v (the encodings listed in
+VCryptoDecode part 1). The exclusion is the same whatever `hxi1Zvkb` is: with it true they belong
+to `VCryptoDecode`, with it false `VCryptoDecode` decodes them illegal, and in neither case may the
+VPU path claim them (it has no Zvkb datapath). Implementation: AND `!zvkb_match` into `is_arith`,
+elaborated only under `usingHxi2`. VecDecode's at-most-one-recognizer assertion enforces the
+partition. With `usingHxi2` false the term is absent and recognition is exactly as today.
   <|end_logic|>
 
 <|end_module|>

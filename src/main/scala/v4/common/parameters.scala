@@ -414,6 +414,13 @@ trait HasBoomCoreParameters extends freechips.rocketchip.tile.HasCoreParameters
   // only their location moved.
   val numVlWakeupPorts: Int = if (usingRVV) aluWidth + 1 else 0
 
+  //@req-spec-hxi2.a15
+  val numHxi: Int = if (usingRVV) vectorParams.numHxi else 1
+  val usingHxi2: Boolean = usingRVV && vectorParams.numHxi == 2
+  val hxi1Zvkb: Boolean = usingRVV && vectorParams.hxi1Zvkb
+  val numVecWbPorts: Int = if (usingRVV) vectorParams.numVecWbPorts else 3
+  val numVecClrPorts: Int = if (usingRVV) vectorParams.numVecClrPorts else 3
+
   if (usingRVV) {
     require(numVlPhysRegs >= 1 + coreWidth,
       s"numVlPhysRegs ($numVlPhysRegs) must be >= 1 + coreWidth ($coreWidth)")

@@ -174,6 +174,7 @@ interfaces:
       # Ordering is {IQ_V_LOAD, IQ_V_STORE, IQ_V_ALU} x coreWidth.
       - { name: dis_vec_valids,     dir: fwd, width: "coreWidth * 3" }
       - { name: dis_vec_ready,      dir: bwd, width: "coreWidth * 3" }
+      - { name: dis_vec_uops,       dir: fwd, width: "MicroOp * coreWidth * 3" }   # HEAD member: the compacted payload paired with dis_vec_valids
       # ===> ADDED (amendment). THE SEAM HAD NO RETURN PATH FOR THE RENAMED UOP.
       #      `Rob` stores a full MicroOp (rob.scala:364) and VecRenameSpace frees
       #      `stale_pvdest`/`pvtmp` off `commit_uops` — so the vector PRNs MUST be
@@ -265,6 +266,7 @@ interfaces:
       #      never arrives and the vector op issues against a stale GPR, with no
       #      assertion anywhere. Both are now their own members, driven by
       #      BoomCore. No FP counterpart exists -- BOOM has no FP analogue.
+      - { name: int_wakeups_alu,    dir: fwd, width: IntWakeupBus }   # HEAD member: ALU fast wakeups delayed one cycle, iq_v_alu only
       - { name: int_child_rebusys,  dir: fwd, width: aluWidth }
       - { name: int_squash_grant,   dir: fwd, width: 1 }
       # ===> ADDED (amendment). `spec-vrf.e4` requires the `.vf` scalar feeder of a
@@ -505,6 +507,12 @@ reqs_out_of_scope:
 # =============================================================================
 # MODULE REGISTRY
 # =============================================================================
+  # --- hxi2 map process requirement (1 live req) ---
+  - reqs: [spec-hxi2.a16]
+    reason: >
+      States the generation order of this very file (hierarchy.yaml first); it is
+      discharged by this amendment and by the A1.3 wave list, and no RTL can carry it.
+
 modules:
 
   # ===========================================================================
@@ -524,7 +532,8 @@ modules:
     reqs: [spec-core.c4, spec-core.c11, spec-core.c12, spec-core.h8, spec-decode.c18,
            spec-decode.c25, spec-decode.d6, spec-rename.d5, spec-rename.e6, spec-rename.h18,
            spec-vrf.c7, spec-vrf.j1, spec-vrf.j2, spec-vrf.j4, spec-vrf.j5, spec-vrf.j6,
-           spec-srcreuse.b21, spec-agen.a4, spec-lsu.f1, spec-lsu.f2, spec-lsu.f3, spec-lsu.f4]
+           spec-srcreuse.b21, spec-agen.a4, spec-lsu.f1, spec-lsu.f2, spec-lsu.f3, spec-lsu.f4,
+           spec-hxi2.b8, spec-hxi2.c6]
     # DELTA: is_vec; lvs1/lvs2/lvs3/lvd/lvm; pvs1/pvs2/pvs3/pvdest/stale_pvdest/
     # pvm/pvtmp/pvl + busy bits; v_eew/v_emul/v_seg_nf; vconfig snapshot;
     # is_shared; is_vl_producer (ORTHOGONAL to dst_rtype — see vset-dual-dest);
@@ -544,7 +553,8 @@ modules:
     mode: edit_existing
     target: src/main/scala/v4/common/consts.scala
     group: pkg_boom
-    reqs: [spec-core.e8]
+    reqs: [spec-core.e8,
+           spec-hxi2.a4]
     # DELTA: RT_VEC (dst_rtype/lrs*_rtype widened 2b -> 3b); IQ_V_LOAD /
     # IQ_V_STORE / IQ_V_ALU appended to the IQ_* space (IQ_SZ 4 -> 7).
 
@@ -554,7 +564,8 @@ modules:
     mode: edit_existing
     target: src/main/scala/v4/common/parameters.scala
     group: pkg_boom
-    reqs: [spec-core.a7, spec-core.a8]
+    reqs: [spec-core.a7, spec-core.a8,
+           spec-hxi2.a15]
     depends_on: [VectorParams]
     # DELTA: enableVector + vector: Option[VectorParams]; derived usingRVV,
     # numVecPhysRegs/vecPregSz, numVlPhysRegs/vlPregSz, vecVLen, maxVecVL;
@@ -566,7 +577,8 @@ modules:
     mode: edit_existing
     target: src/main/scala/v4/common/config-mixins.scala
     group: pkg_boom
-    reqs: [spec-core.a4, spec-rename.c1, spec-lsu.a12, spec-lsu.h2]
+    reqs: [spec-core.a4, spec-rename.c1, spec-lsu.a12, spec-lsu.h2,
+           spec-hxi2.j3]
     depends_on: [VectorParams, BoomCoreParams]
     # DELTA: WithVector; per-tier width overrides; Large/Mega override
     # (lsuWidth=2, dcacheArbiterMode="dual-dynamic").
@@ -606,12 +618,13 @@ modules:
     reqs: [spec-decode.a8, spec-decode.a9, spec-decode.a10, spec-rename.h1, spec-rename.h2,
            spec-vrf.a1, spec-vrf.a4, spec-vrf.a5, spec-vrf.b2, spec-vrf.b3, spec-vrf.b4,
            spec-vrf.b6, spec-lsu.b2, spec-lsu.b16, spec-lsu.b17, spec-cii.a16, spec-cii.a19,
-           spec-cii.b4]
-    # numVecPhysRegisters = 96 (was 128). The RMT maps all 32 architectural vregs
-    # at all times regardless of current LMUL, so 32 PRNs are permanently
-    # committed-state: (96 - 32) / 8 = 8 LMUL=8 groups in flight, and a segmented
-    # op takes pvdest + pvtmp (16 PRNs) so at most 4 of those. Tighter than 128's
-    # 12 groups — watch the free-list stall rate in the LS regression.
+           spec-cii.b4,
+           spec-hxi2.a1, spec-hxi2.a2, spec-hxi2.a3, spec-hxi2.a5, spec-hxi2.a6, spec-hxi2.a11, spec-hxi2.a14]
+    # numVecPhysRegisters = 128 (HEAD value; the 96 trial was reverted, it deadlocked
+    # rename at coreWidth = 4). The RMT maps all 32 architectural vregs at all times
+    # regardless of current LMUL, so 32 PRNs are permanently committed-state:
+    # (128 - 32) / 8 = 12 LMUL=8 groups, and a segmented op takes pvdest + pvtmp
+    # (16 PRNs) so at most 6 of those.
     # vecPregSz = 7 bits.
     #
     # Queue depths are ARCHITECTURAL LIMITS, not tuning knobs: reservation
@@ -752,7 +765,8 @@ modules:
     reqs: [spec-core.e9, spec-core.e10, spec-core.e11, spec-core.e15, spec-core.e21,
            spec-decode.g2, spec-decode.h7, spec-rename.b9, spec-rename.i1, spec-issue.a1,
            spec-issue.a2, spec-issue.a3, spec-issue.a4, spec-issue.a5, spec-issue.a6,
-           spec-issue.a7, spec-issue.c2, spec-memord.f8, spec-memord.f9]
+           spec-issue.a7, spec-issue.c2, spec-memord.f8, spec-memord.f9,
+           spec-hxi2.a18]
     depends_on: [MicroOp, ScalarOpConstants, BoomCoreParams, VecBundles]
     instantiates:
       - module: VecPipeline
@@ -785,7 +799,8 @@ modules:
            spec-rob.h4, spec-issue.c5, spec-issue.c6, spec-issue.c7, spec-issue.c8,
            spec-memord.c7,
            spec-memord.c8, spec-memord.c9, spec-cii.i2, spec-lsu.f10, spec-lsu.f11,
-           spec-lsu.f12]
+           spec-lsu.f12,
+           spec-hxi2.g6]
     depends_on: [MicroOp, ScalarOpConstants]
     # DELTA: dst_rtype widened to 3b for RT_VEC; `vec_clr_bsy` single-shot
     # group-done busy-clear (an RT_VEC load has no iresp writeback to clear
@@ -830,7 +845,8 @@ modules:
     group: host
     reqs: [spec-core.c1, spec-core.c2, spec-core.e5, spec-core.e6, spec-core.f8,
            spec-decode.a1, spec-decode.a5, spec-decode.e3, spec-decode.e4, spec-decode.f1,
-           spec-decode.f2, spec-memord.f6, spec-memord.f7, spec-memord.f17, spec-memord.f18]
+           spec-decode.f2, spec-memord.f6, spec-memord.f7, spec-memord.f17, spec-memord.f18,
+           spec-hxi2.b5]
     depends_on: [MicroOp, ScalarOpConstants]
     # DELTA: `v_legal` gate routing RVV opcodes to VecDecode; merge the vector
     # MicroOp fields back in; mark `vsetvl` BOTH is_unique AND flush_on_commit
@@ -914,7 +930,8 @@ modules:
            spec-issue.d1, spec-issue.d14, spec-issue.e1, spec-issue.e3, spec-issue.e4,
            spec-issue.e5, spec-issue.f1, spec-issue.f3, spec-issue.f4, spec-issue.f5,
            spec-issue.f7, spec-issue.f8, spec-issue.f9, spec-issue.f10, spec-issue.f12,
-           spec-issue.f13, spec-issue.h1, spec-cii.j1, spec-cii.j2, spec-cii.j3, spec-cii.d14]
+           spec-issue.f13, spec-issue.h1, spec-cii.j1, spec-cii.j2, spec-cii.j3, spec-cii.d14,
+           spec-hxi2.a8, spec-hxi2.a9, spec-hxi2.d1, spec-hxi2.d2, spec-hxi2.d5, spec-hxi2.d6, spec-hxi2.e2, spec-hxi2.f9, spec-hxi2.f10, spec-hxi2.g1, spec-hxi2.g2, spec-hxi2.g3, spec-hxi2.g4, spec-hxi2.i1, spec-hxi2.i3, spec-hxi2.j1]
     depends_on: [MicroOp, VecBundles, VectorParams, VecTrace]
     instantiates:
       - { module: VecDecode,     instance: vdec }
@@ -961,7 +978,9 @@ modules:
       - { module: VlRegFile,  instance: vlrf }
       # --- datapaths -------------------------------------------------------
       - { module: VecLsu,     instance: vlsu }
-      - { module: VecCiiHost, instance: cii }
+      - { module: VecCiiHost, instance: cii,  params: { hxiId: 0, numSrcLanes: 4, speculative: srcReuse, coprocKind: vpu } }
+      # Port 1 (crypto). count = numHxi - 1, so the instance is ABSENT at numHxi = 1.
+      - { module: VecCiiHost, instance: cii1, count: "numHxi - 1", params: { hxiId: 1, numSrcLanes: 3, speculative: false, coprocKind: crypto } }
 
   # ===========================================================================
   # DECODE
@@ -972,7 +991,8 @@ modules:
     mode: new
     output: src/main/scala/v4/vec/generated/decode/VecDecode.scala
     group: vec_decode
-    reqs: [spec-decode.a3]
+    reqs: [spec-decode.a3,
+           spec-hxi2.a13, spec-hxi2.b22]
     # VtypeTable added: the MEMORY destination group size (LMUL*EEW/SEW, x NFIELDS
     # for segments, LMUL for indexed) can only be computed here — VLSDecode reads
     # no vtype and VDecode claims only arithmetic lanes. Binding it here decodes
@@ -980,6 +1000,7 @@ modules:
     depends_on: [MicroOp, VecBundles, VecTrace, VtypeTable]
     instantiates:
       - { module: VDecode,     instance: arith }
+      - { module: VCryptoDecode, instance: crypt, count: "numHxi - 1" }
       - { module: VLSDecode,   instance: ls }
       - { module: VsetDecode,  instance: vset }
       - { module: VConfigUnit, instance: vcfg }
@@ -992,11 +1013,23 @@ modules:
     group: vec_decode
     reqs: [spec-core.c3, spec-core.c5, spec-core.c7, spec-core.c8, spec-decode.a4,
            spec-decode.a6, spec-decode.a7, spec-decode.b1, spec-decode.b2, spec-decode.b3,
-           spec-decode.d1, spec-issue.c4]
+           spec-decode.d1, spec-issue.c4,
+           spec-hxi2.b6, spec-hxi2.b25]
     depends_on: [MicroOp, VecTrace, VtypeTable]
     # Single-cycle combinational, ONE uOP per instruction. NO cracking and no
     # micro-op expansion: an OP.v stays one uOP through decode/rename/ROB/issue
     # and is expanded into nOP.v only inside the vector LS AGEN.
+
+  VCryptoDecode:
+    kind: module
+    source: src/main/nlhdl/vec/decode/VCryptoDecode.nlhdl.scala
+    mode: new
+    output: src/main/scala/v4/vec/generated/decode/VCryptoDecode.scala
+    group: vec_decode
+    reqs: [spec-hxi2.b1, spec-hxi2.b2, spec-hxi2.b3, spec-hxi2.b4, spec-hxi2.b7, spec-hxi2.b9, spec-hxi2.b10, spec-hxi2.b11, spec-hxi2.b12, spec-hxi2.b13, spec-hxi2.b14, spec-hxi2.b15, spec-hxi2.b16, spec-hxi2.b17, spec-hxi2.b18, spec-hxi2.b19, spec-hxi2.b20, spec-hxi2.b23, spec-hxi2.b24, spec-hxi2.b27, spec-hxi2.c1, spec-hxi2.c2, spec-hxi2.c3, spec-hxi2.c5, spec-hxi2.d11, spec-hxi2.h9]
+    depends_on: [MicroOp, VecTrace, VtypeTable, VectorParams]
+    # Port-1 (crypto HXI) recognizer. Sibling of VDecode/VLSDecode/VsetDecode inside
+    # VecDecode, instantiated with count numHxi - 1 so it is absent at numHxi = 1.
 
   VLSDecode:
     kind: module
@@ -1094,7 +1127,8 @@ modules:
            spec-srcreuse.c4, spec-srcreuse.c5, spec-srcreuse.c7, spec-srcreuse.c8,
            spec-srcreuse.c9, spec-srcreuse.h1, spec-srcreuse.h2, spec-srcreuse.h3,
            spec-srcreuse.h4, spec-srcreuse.h5, spec-srcreuse.h6, spec-srcreuse.h7,
-           spec-srcreuse.h8, spec-srcreuse.h9, spec-srcreuse.h10, spec-srcreuse.h11]
+           spec-srcreuse.h8, spec-srcreuse.h9, spec-srcreuse.h10, spec-srcreuse.h11,
+           spec-hxi2.c13, spec-hxi2.c15, spec-hxi2.d12]
     depends_on: [MicroOp, VecBundles, VectorParams, VecTrace]
     instantiates:
       - { module: VecMapTable,  instance: maptable }
@@ -1141,7 +1175,8 @@ modules:
            spec-srcreuse.b12, spec-srcreuse.b13, spec-srcreuse.b14, spec-srcreuse.b15,
            spec-srcreuse.b16, spec-srcreuse.b17, spec-srcreuse.b18, spec-srcreuse.b19,
            spec-srcreuse.b22, spec-srcreuse.b23, spec-srcreuse.b24, spec-srcreuse.b25,
-           spec-srcreuse.h1, spec-srcreuse.h2, spec-srcreuse.h12]
+           spec-srcreuse.h1, spec-srcreuse.h2, spec-srcreuse.h12,
+           spec-hxi2.c7, spec-hxi2.c9, spec-hxi2.c11, spec-hxi2.c12]
     depends_on: [VecBundles, VectorParams, VecTrace]
     # Maps architectural vreg -> physical GROUP (base PRN + size). NO per-PRN
     # LMUL tag table and NO whole-group checker: an earlier draft carried a
@@ -1169,9 +1204,8 @@ modules:
     # rename is in program order, so stalling is safe (hence no
     # `numVecTmpGroups`).
     # Capacity: read `maxRenamableGroups`/`maxRenamableSegGroups` from
-    # VectorParams; do NOT recompute. At the 96-PRN default those are 8 and 4
-    # ((96-32)/8). An earlier revision said "(128 - 32) / 8 = 12" — the
-    # pre-amendment 128-PRN sizing.
+    # VectorParams; do NOT recompute. At the 128-PRN default those are 12 and 6
+    # ((128-32)/8).
     #
     # ===> CLOSED by decision D3 — no parameter change was needed.
     #      rename.f5 fixes `allocWidth = coreWidth*8`, and a SHARED OP.v needs up
@@ -1203,7 +1237,8 @@ modules:
            spec-rename.g7, spec-rename.g8, spec-rename.g9, spec-rename.g10, spec-rename.g11,
            spec-rename.g12, spec-rename.g15, spec-rename.g16, spec-rename.g17, spec-rename.g18,
            spec-rename.g21, spec-rename.g22, spec-rename.g23, spec-rename.g24, spec-rename.g25,
-           spec-rename.g26, spec-rename.h12, spec-rename.h13, spec-rename.h14, spec-vrf.d6]
+           spec-rename.g26, spec-rename.h12, spec-rename.h13, spec-rename.h14, spec-vrf.d6,
+           spec-hxi2.c14]
     depends_on: [VecBundles, VectorParams, VecTrace]
     # Cleared by the SAME group-done event that clears rob_bsy and drives the
     # vector wakeup network — one event, three consumers, no per-PRN path.
@@ -1221,7 +1256,8 @@ modules:
            spec-core.h6, spec-issue.e6, spec-issue.e7, spec-issue.e8, spec-issue.e9,
            spec-issue.e10, spec-issue.e11, spec-cii.d1, spec-cii.d12, spec-cii.d13,
            spec-cii.i9, spec-srcreuse.d1, spec-srcreuse.d2, spec-srcreuse.d3,
-           spec-srcreuse.d4]
+           spec-srcreuse.d4,
+           spec-hxi2.a7, spec-hxi2.d14, spec-hxi2.d15, spec-hxi2.d16, spec-hxi2.d17, spec-hxi2.i4, spec-hxi2.i5]
     depends_on: [MicroOp, VecBundles, VectorParams, VecTrace]
     instantiates:
       - { module: VecIssueSlot, instance: slots, count: numEntries }
@@ -1268,7 +1304,8 @@ modules:
            spec-issue.f11, spec-issue.f14, spec-issue.f15, spec-issue.h2, spec-issue.c11,
            spec-issue.c14, spec-rob.d12, spec-decode.i6, spec-vrf.e1, spec-vrf.e2,
            spec-vrf.e3, spec-vrf.e5, spec-vrf.e6, spec-lsu.l2, spec-lsu.l5, spec-issue.g35,
-           spec-issue.g36, spec-issue.g37, spec-issue.g38, spec-issue.g39, spec-srcreuse.c6, spec-srcreuse.d3]
+           spec-issue.g36, spec-issue.g37, spec-issue.g38, spec-issue.g39, spec-srcreuse.c6, spec-srcreuse.d3,
+           spec-hxi2.c8, spec-hxi2.d7, spec-hxi2.d10, spec-hxi2.d18, spec-hxi2.d19, spec-hxi2.i2]
     depends_on: [MicroOp, VecBundles, VecTrace]
     instantiates:
       # Four identical per-group readiness matchers — one per vector source
@@ -1374,14 +1411,14 @@ modules:
            spec-vrf.g13, spec-vrf.g14, spec-vrf.g15, spec-vrf.g16, spec-vrf.g17, spec-vrf.g18,
            spec-vrf.g19, spec-vrf.g20, spec-vrf.g21, spec-vrf.g22, spec-vrf.g23, spec-vrf.h3,
            spec-vrf.h4, spec-cii.f25, spec-cii.f26, spec-cii.f29, spec-cii.f30, spec-cii.g2,
-           spec-lsu.m6, spec-lsu.m7]
+           spec-lsu.m6, spec-lsu.m7,
+           spec-hxi2.f1, spec-hxi2.f2, spec-hxi2.f3, spec-hxi2.f4, spec-hxi2.f5, spec-hxi2.j2]
     depends_on: [VectorParams, VecTrace]
     instantiates:
       # The storage array is four banks of VLEN/4 = 64b (vrf.f6, f10, f11); this
       # node owns only the port partition, the write-mask fan-out and the bypass.
       - { module: VecRegFileBank, instance: bank, count: 4 }
-    # ===> 96 PRNs, 9R / 3W. RESOLVED; spec updated to match (midcore.rst
-    #      `vrf-ports`). 96 x VLEN=256b = 24 kbit of flops, 12 ports.
+    # ===> 128 PRNs, 9R / 3W (HEAD value). 128 x VLEN=256b = 32 kbit of flops, 12 ports.
     #
     # Port count is the dominant area term, so the partition is CANONICAL and
     # 0-based — every reader/writer below cites its port by number, and nothing
@@ -1416,10 +1453,10 @@ modules:
     # Wrong in both directions: 4 reads, 1 write.
     #
     # Capacity: the RMT maps all 32 architectural vregs at all times regardless
-    # of current LMUL, so 32 PRNs are always committed-state. (96 - 32) / 8 = 8
+    # of current LMUL, so 32 PRNs are always committed-state. (128 - 32) / 8 = 12
     # LMUL=8 groups in flight; a segmented op takes pvdest + pvtmp (16 PRNs), so
-    # at most 4 of those. Tighter than the old 128 — 12 groups -> 8 — so the
-    # free-list stall rate is worth watching in the (9e2) LS regression.
+    # at most 6 of those. The free-list stall rate is worth watching in the (9e2)
+    # LS regression.
 
   # --- The VRF storage array: one bank, instantiated four times ---------------
   # NEW NODE (v2 amendment). Split out of VecRegFile, which was carrying 38
@@ -2030,7 +2067,8 @@ modules:
     reqs: [spec-core.e18, spec-agen.a7, spec-cii.a1, spec-cii.a2, spec-cii.a4, spec-cii.a5,
            spec-cii.a18, spec-cii.b1, spec-cii.b2, spec-cii.b5, spec-cii.b6, spec-cii.b7,
            spec-cii.b9, spec-cii.c1, spec-cii.c3, spec-cii.c8, spec-cii.c9, spec-cii.f35,
-           spec-cii.f36, spec-cii.f37, spec-cii.f39, spec-cii.f43]
+           spec-cii.f36, spec-cii.f37, spec-cii.f39, spec-cii.f43,
+           spec-hxi2.e1, spec-hxi2.e3, spec-hxi2.e4, spec-hxi2.e17, spec-hxi2.e18, spec-hxi2.g8, spec-hxi2.h7, spec-hxi2.a17]
     depends_on: [MicroOp, VecBundles, VectorParams, VecTrace]
     instantiates:
       # One node per channel direction. `iss` was added in the v2 amendment:
@@ -2043,7 +2081,8 @@ modules:
       - { module: VecCiiWriteback,     instance: wb }     # cop  -> host (Writeback)
       - { module: VecCiiComplete,      instance: done }   # last-beat completion
       - { module: VecCiiFlush,         instance: flush }
-      - { module: tt_cii_host_wrap,    instance: coproc, reset: core_rst_n }
+      - { module: tt_cii_host_wrap,    instance: coproc, count: "1 - hxiId", reset: core_rst_n }
+      - { module: tt_cii_host_wrap_crypto, instance: coproc_crypto, count: hxiId, reset: core_rst_n }
     # Binds the SV stack via HasBlackBoxPath pointing at src/main/sv/v4/**
     # DIRECTLY — nothing is copied into src/main/resources/vsrc/.
     # ===> `addvector` copied 7 SV files into resources/vsrc/, ONE OF THEM
@@ -2075,7 +2114,8 @@ modules:
            spec-cii.d7, spec-cii.d9, spec-cii.d10, spec-cii.d11, spec-cii.f24, spec-cii.f27,
            spec-cii.f40, spec-cii.f41, spec-cii.k1, spec-cii.k2, spec-cii.k3, spec-cii.k4,
            spec-cii.k5, spec-cii.k6, spec-cii.k7, spec-cii.k8, spec-cii.k9, spec-cii.k10,
-           spec-srcreuse.a1, spec-srcreuse.a2, spec-srcreuse.a4, spec-srcreuse.b21, spec-decode.d7]
+           spec-srcreuse.a1, spec-srcreuse.a2, spec-srcreuse.a4, spec-srcreuse.b21, spec-decode.d7,
+           spec-hxi2.a19, spec-hxi2.c4, spec-hxi2.d3, spec-hxi2.d4, spec-hxi2.d13, spec-hxi2.e5, spec-hxi2.e6, spec-hxi2.h6]
     depends_on: [MicroOp, VecBundles, VectorParams, VecTrace, tt_cii_caracal_pkg]
     # THE ISSUE PACKET carries the FULL dynamic vector context, per instruction
     # (cii.k1) — which is what buys the design out of a serializing VCONFIG CSR
@@ -2120,7 +2160,8 @@ modules:
            spec-cii.e23, spec-cii.e24, spec-cii.f38, spec-cii.f11,
            spec-cii.f5, spec-cii.f6, spec-cii.f7, spec-cii.f8, spec-cii.f10,
            spec-srcreuse.e1, spec-srcreuse.e2, spec-srcreuse.e3, spec-srcreuse.e8,
-           spec-srcreuse.e9, spec-srcreuse.b22]
+           spec-srcreuse.e9, spec-srcreuse.b22,
+           spec-hxi2.e10, spec-hxi2.e11]
     depends_on: [MicroOp, VecBundles, VecTrace]
     # 16 entries (CII_N_TAGS), 4-bit tag (CII_TAG_W). The CII NEVER carries
     # physical register numbers: sources are named by an abstract op_id (source
@@ -2147,7 +2188,8 @@ modules:
            spec-cii.f12, spec-cii.f13, spec-cii.f14, spec-cii.f21, spec-cii.f22,
            spec-cii.f23, spec-cii.f31, spec-cii.f32, spec-cii.f33, spec-cii.f34, spec-cii.f44,
            spec-cii.f45, spec-cii.f46, spec-vrf.h7, spec-vrf.i8, spec-vrf.i9, spec-vrf.j13,
-           spec-vrf.j14, spec-vrf.j15]
+           spec-vrf.j14, spec-vrf.j15,
+           spec-hxi2.a20, spec-hxi2.c10, spec-hxi2.e8, spec-hxi2.e19, spec-hxi2.f6, spec-hxi2.f7, spec-hxi2.f8, spec-hxi2.h2, spec-hxi2.h4, spec-hxi2.h5]
     depends_on: [VecBundles, VecTrace]
     # Services Src-Request -> VRF/scalar read -> Src-Data, in order, on VRF read
     # ports R5-R8 (four lanes, CII_NUM_SRC_REQ = 4).
@@ -2193,7 +2235,8 @@ modules:
     reqs: [spec-srcreuse.e5, spec-srcreuse.e7, spec-cii.e16, spec-cii.e17, spec-cii.f42, spec-cii.g1, spec-cii.g3, spec-cii.g4,
            spec-cii.g6, spec-cii.g7, spec-cii.g8, spec-cii.g16, spec-cii.g17, spec-cii.g18,
            spec-cii.g19, spec-cii.g20, spec-cii.g21, spec-cii.g22, spec-cii.i1, spec-cii.i4,
-           spec-cii.i8, spec-cii.i10, spec-cii.i11]
+           spec-cii.i8, spec-cii.i10, spec-cii.i11,
+           spec-hxi2.e9, spec-hxi2.g7, spec-hxi2.h1, spec-hxi2.h3, spec-hxi2.h8]
     depends_on: [VecBundles, VecTrace]
     # Places writeback beats by wb_status.dst_kind: CII_DST_VEC -> VRF W2 at
     # pvdest_grp(wb_dst_offset); CII_DST_INT -> INT RF (vmv.x.s, vcpop.m,
@@ -2223,7 +2266,8 @@ modules:
     reqs: [spec-srcreuse.e5, spec-srcreuse.e6, spec-cii.e18, spec-cii.e19, spec-cii.e20, spec-cii.e21, spec-cii.g5, spec-cii.g9,
            spec-cii.g10, spec-cii.g11, spec-cii.g12, spec-cii.g13, spec-cii.g14, spec-cii.g15,
            spec-cii.g23, spec-cii.i3, spec-rob.c1, spec-rob.d18, spec-rob.g14, spec-rob.g15,
-           spec-rob.g16, spec-issue.d8]
+           spec-rob.g16, spec-issue.d8,
+           spec-hxi2.g5]
     depends_on: [VecBundles, VecTrace]
     # On the `last` beat of a live vector-destination op it emits, ONCE:
     #   - one VecGroupDone carrying the member-PRN vector   (cii.g10)
@@ -2250,7 +2294,8 @@ modules:
     group: vec_cii
     reqs: [spec-cii.d5, spec-cii.e1, spec-cii.e2, spec-cii.e28, spec-cii.e29,
            spec-cii.e8, spec-cii.e9, spec-cii.e10, spec-cii.e11,
-           spec-cii.e12, spec-cii.e26, spec-cii.e27]
+           spec-cii.e12, spec-cii.e26, spec-cii.e27,
+           spec-hxi2.e7, spec-hxi2.e13, spec-hxi2.i6]
     depends_on: [VecBundles, VecTrace]
     # THE DRAIN-ON-FLUSH CONTRACT. Past-PNR issue removes BRANCH-kill but NOT
     # flush recovery: past-PNR is not a commit guarantee. rob.scala:436-442
@@ -2310,6 +2355,25 @@ modules:
     # active-LOW `core_rst_n` to the SV stack.
     # Port names and directions MUST match the Chisel BlackBox io exactly.
     # `addvector`'s version (203 lines) is a working reference.
+
+  tt_cii_host_wrap_crypto:
+    kind: module
+    source: src/main/nlhdl/sv/tt_cii_host_wrap_crypto.nlhdl.sv
+    mode: new
+    target_hdl: sv
+    output: src/main/sv/v4/generated/tt_cii_host_wrap_crypto.sv
+    group: coproc
+    reqs: [spec-hxi2.b26, spec-hxi2.e14, spec-hxi2.e15, spec-hxi2.e16]
+    reset: core_rst_n
+    depends_on: [tt_cii_caracal_pkg]
+    instantiates:
+      - { module: tt_cii,                    instance: relay }
+      - { module: tt_crypto_cii_wrapper_top, instance: crypto }
+    connect:
+      ifh: { interface: tt_cii_interface }
+      ifc: { interface: tt_cii_interface }
+    # Sibling of tt_cii_host_wrap for port 1; the existing wrap and the numHxi = 1
+    # filelist are untouched. Same flat port list; Src-Request lane 3 driven to zero.
 
   tt_cii:
     kind: module
@@ -2383,3 +2447,22 @@ modules:
     #     load-back. A memory-compare hook is a recommended follow-on.
     # Internals (tt_id, tt_vec_top, the int/fp datapath units, tt_vec_regfile)
     # are deliberately NOT transcribed: verified SV, outside this flow's scope.
+
+  tt_crypto_cii_wrapper_top:
+    kind: module
+    blackbox: true
+    target_hdl: sv
+    output: src/main/sv/v4/crypto/tt_crypto_cii_wrapper_top.sv
+    group: coproc
+    depends_on: [tt_cii_caracal_pkg]
+    parameters:
+      - { name: VLEN,        default: 256 }
+      - { name: ENABLE_ZVKB, default: 0 }
+      - { name: RING_DEPTH,  default: 4 }
+    ports:
+      - { name: clk,      dir: input, width: 1 }
+      - { name: reset_n,  dir: input, width: 1 }
+      - { name: cii_intf, dir: inout, width: tt_cii_interface }
+    # HAND-WRITTEN SV per docs_caracal/src/crypto-hxi.rst, vendored Marian crypto_unit
+    # tree under src/main/sv/v4/crypto/ (cells already in .../cells/). Port list is the
+    # VPU wrapper's CII port; the debug_wb_vec_* ports are specified in crypto-hxi.rst.

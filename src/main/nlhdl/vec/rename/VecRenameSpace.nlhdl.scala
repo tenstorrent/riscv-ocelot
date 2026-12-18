@@ -243,6 +243,10 @@ from Tenstorrent Inc.
 
   NO ready/valid handshake anywhere. Reads are combinational, writes are
   registered, and the only back-pressure this module can exert is `alloc_ok`.
+
+  ---- HEAD RECONCILIATION (members present in the committed generated file; a regeneration must keep them) ----
+
+`live_busytable` — `Output(Bits(numPhysRegs.W))`, passed straight through from `busytable.io.live_busytable`; no logic.
   <|end_ports|>
 
   <|begin_logic|>
@@ -827,6 +831,29 @@ from Tenstorrent Inc.
   attributable to vector-PRN exhaustion instead of guessed at from a cycle count.
   When `reuse`, drive the trace-only `map_reqs(w).dbg_inst`, `dbg_vlmul_sign` and
   `dbg_vlmul_mag` from the uop's `inst` and `vconfig.vlmul_sign`/`vlmul_mag`.
+
+  ---- HXI2 DELTA (dual-HXI, docs_caracal/src/hxi2.rst; elaborated only when `usingHxi2`) ----
+
+//@req-spec-hxi2.d12
+`is_hxi(w) = ren2_uops(w).is_vec && ren2_uops(w).iq_type(IQ_V_ALU)` becomes, when `usingHxi2`,
+`... && !ren2_uops(w).hxi_id`. A port-1 uOP is therefore a non-HXI vector writer: it is never `hintable`, never
+claims a `used` bit, and clears `cop` on its destination like any other non-HXI writer. At `numHxi = 1` the
+term is absent.
+
+//@req-spec-hxi2.c15
+For a uOP with `hxi_id = 1` the `src1_emul` and `src2_emul` passed to `VecMapTable` are `v_emul`, with `src2_emul`
+equal to 1 when `v_vs2_single`. The funct6/funct3 EMUL table of the reuse path decodes OP-V semantics and is NEVER
+consulted for a port-1 uOP: its result is overridden by `Mux(hxi_id, v_emul, table)`. (That the 0x77 and Zvkb
+encodings happen not to collide with the widening cases today is accidental and must not be relied on.)
+
+//@req-spec-hxi2.c13
+When `v_vs2_single` is set, ALL THREE dispatch-readiness terms that read `vs2` cover exactly one member, using
+`emul = 1` for the `vs2` source only (every other source keeps `v_emul`):
+  1. the same-cycle bypass hit, `bypassHit`, over `m < emul`;
+  2. the `pvs2_busy_n` summary of the busy bits;
+  3. the per-member `vs2_rdy(m)` bits, where members `m > 0` read as READY.
+The `vs2_single` request is passed to `VecBusyTable` and `VecMapTable`. Without this a `.vs` op with `vs2` near v31 or at
+LMUL = 8 waits on members that do not exist.
   <|end_logic|>
 
 <|end_module|>

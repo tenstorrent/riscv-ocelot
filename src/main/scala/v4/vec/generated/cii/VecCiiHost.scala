@@ -50,7 +50,8 @@ object TtCiiCaracalPkg
 }
 
 //@req-spec-cii.c3
-class TTCiiIO extends Bundle
+//@req-spec-hxi2.a17
+class TTCiiIO(val numSrcLanes: Int = TtCiiCaracalPkg.CII_NUM_SRC_REQ) extends Bundle
 {
   val clk         = Input(Clock())
   val core_reset  = Input(Bool())
@@ -86,11 +87,14 @@ class TTCiiIO extends Bundle
 }
 
 //@req-spec-cii.c1
-class TTCii(srcReuse: Boolean, srcReuseFwd: Boolean) extends BlackBox(Map(
+trait HasTTCiiIO { def io: TTCiiIO }
+
+//@req-spec-hxi2.a17
+class TTCii(srcReuse: Boolean, srcReuseFwd: Boolean, numSrcLanes: Int = TtCiiCaracalPkg.CII_NUM_SRC_REQ) extends BlackBox(Map(
   "SRC_REUSE"     -> IntParam(if (srcReuse) 1 else 0),
-  "SRC_REUSE_FWD" -> IntParam(if (srcReuseFwd) 1 else 0))) with HasBlackBoxPath with HasBlackBoxResource
+  "SRC_REUSE_FWD" -> IntParam(if (srcReuseFwd) 1 else 0))) with HasBlackBoxPath with HasBlackBoxResource with HasTTCiiIO
 {
-  val io = IO(new TTCiiIO)
+  val io = IO(new TTCiiIO(numSrcLanes))
 
   override def desiredName = "tt_cii_host_wrap"
 
@@ -178,7 +182,53 @@ class TTCii(srcReuse: Boolean, srcReuseFwd: Boolean) extends BlackBox(Map(
   addPath(s"$svRoot/vpu/decoder/autogen_defines.h")
 }
 
-class VecCiiHostIO(implicit p: Parameters) extends BoomBundle
+//@req-spec-hxi2.e17
+object TtCiiSharedResources
+{
+  def addTo(bb: HasBlackBoxPath): Unit =
+  {
+    val svRoot = s"${System.getProperty("user.dir")}/generators/boom/src/main/sv/v4"
+    Seq("rv_async_rst_dff.sv", "rv_async_rst_dff_Tdat.sv", "tt_cii_fifo.sv", "tt_cii_channel.sv",
+        "tt_cii_interface.sv", "tt_cii.sv", "tt_cii_caracal_pkg.svh").foreach(
+      f => bb.addPath(s"$svRoot/tt-cii/src/$f"))
+  }
+}
+
+//@req-spec-hxi2.e17
+class TTCiiCrypto(enableZvkb: Boolean, numSrcLanes: Int = TtCiiCaracalPkg.CII_NUM_SRC_REQ) extends BlackBox(Map(
+  "ENABLE_ZVKB" -> IntParam(if (enableZvkb) 1 else 0))) with HasBlackBoxPath with HasTTCiiIO
+{
+  val io = IO(new TTCiiIO(numSrcLanes))
+
+  override def desiredName = "tt_cii_host_wrap_crypto"
+
+  private val svRoot = s"${System.getProperty("user.dir")}/generators/boom/src/main/sv/v4"
+  private val cr = s"$svRoot/crypto"
+
+  TtCiiSharedResources.addTo(this)
+
+  Seq("pkg/crypto_pkg.sv",
+      "cells/fifo_v2.sv", "cells/fifo_v3.sv", "cells/fall_through_register.sv",
+      "ip/aes/canright_sbox.sv", "ip/aes/encdec.sv", "ip/aes/key_expansion.sv",
+      "ip/gcm/add_mult_ghash.sv", "ip/gcm/mult_ghash.sv",
+      "ip/sha2/compression.sv", "ip/sha2/msg_schedule.sv",
+      "ip/sm3/sm3_compression.sv", "ip/sm3/sm3_msg_expansion.sv",
+      "ip/sm4/sm4_encdec.sv", "ip/sm4/sm4_key_expansion.sv",
+      "aes.sv", "gcm.sv", "sha.sv", "sm3.sv", "sm4.sv",
+      "operand_collector.sv", "execution_units.sv", "write_back.sv", "crypto_unit.sv",
+      "tt_crypto_decode.sv", "tt_crypto_req_seq.sv", "tt_crypto_steer.sv",
+      "tt_crypto_pe_push.sv", "tt_crypto_oldvd_ring.sv", "tt_crypto_rbuf.sv",
+      "tt_crypto_wb_seq.sv", "tt_crypto_lane_perm.svh", "tt_crypto_cii_wrapper_top.sv").foreach(f => addPath(s"$cr/$f"))
+
+  addPath(s"$svRoot/generated/tt_cii_host_wrap_crypto.sv")
+}
+
+class VecCiiHostIO(
+  //@req-spec-hxi2.a17
+  val numSrcLanes: Int = TtCiiCaracalPkg.CII_NUM_SRC_REQ,
+  val hxiId: Int = 0,
+  val speculative: Boolean = true)
+  (implicit p: Parameters) extends BoomBundle
 {
   val iss      = Input(Valid(new MicroOp))
   // `iss.valid` BEFORE the issue unit applies `squash_grant`. Used ONLY to raise
@@ -199,27 +249,47 @@ class VecCiiHostIO(implicit p: Parameters) extends BoomBundle
   val csr_vxrm   = Input(UInt(2.W))
   val csr_frm    = Input(UInt(3.W))
 
-  val vrf_read_addr = Vec(TtCiiCaracalPkg.CII_NUM_SRC_REQ, Output(UInt(vecPregSz.W)))
-  val vrf_read_data = Vec(TtCiiCaracalPkg.CII_NUM_SRC_REQ, Input(UInt(vecVLen.W)))
+  //@req-spec-hxi2.a17
+  val vrf_read_addr = Vec(numSrcLanes, Output(UInt(vecPregSz.W)))
+  //@req-spec-hxi2.a17
+  val vrf_read_data = Vec(numSrcLanes, Input(UInt(vecVLen.W)))
   val vrf_write     = Output(Valid(new VecCiiVrfWrite))
 
   val group_done = Output(Valid(new VecGroupDone))
   val clr_rob    = Output(Valid(UInt(robAddrSz.W)))
-  val rob_flags  = Output(Valid(new VecRobFlags))
-  val int_wb     = Output(Valid(new ExeUnitResp(xLen)))
-  val fp_wb      = Output(Valid(new ExeUnitResp(xLen)))
+  //@req-spec-hxi2.g8
+  val rob_flags  = if (hxiId == 0) Some(Output(Valid(new VecRobFlags))) else None
+  //@req-spec-hxi2.g8
+  val int_wb     = if (hxiId == 0) Some(Output(Valid(new ExeUnitResp(xLen)))) else None
+  //@req-spec-hxi2.g8
+  val fp_wb      = if (hxiId == 0) Some(Output(Valid(new ExeUnitResp(xLen)))) else None
 
   val rob_flush           = Input(Bool())
   val rob_flush_kill      = Input(Bool())
   val brupdate_mispredict = Input(Bool())
 
-  val br_resolve_mask    = if (srcReuse) Some(Input(UInt(maxBrCount.W))) else None
-  val br_mispredict_mask = if (srcReuse) Some(Input(UInt(maxBrCount.W))) else None
-  val cop_clear          = if (srcReuse) Some(Output(Bool())) else None
+  val br_resolve_mask    = if (srcReuse && speculative) Some(Input(UInt(maxBrCount.W))) else None
+  val br_mispredict_mask = if (srcReuse && speculative) Some(Input(UInt(maxBrCount.W))) else None
+  val cop_clear          = if (srcReuse && speculative) Some(Output(Bool())) else None
 }
 
-class VecCiiHost(implicit p: Parameters) extends BoomModule
+class VecCiiHost(
+  //@req-spec-hxi2.e1
+  val hxiId: Int = 0,
+  val numSrcLanes: Int = TtCiiCaracalPkg.CII_NUM_SRC_REQ,
+  speculativeArg: Option[Boolean] = None,
+  val coprocKind: String = "vpu")
+  (implicit p: Parameters) extends BoomModule
 {
+  //@req-spec-hxi2.e1
+  val speculative: Boolean = speculativeArg.getOrElse(srcReuse)
+  //@req-spec-hxi2.e1
+  require(hxiId == 0 || usingHxi2, "VecCiiHost: hxiId 1 requires usingHxi2")
+  //@req-spec-hxi2.e1
+  require(numSrcLanes == (if (hxiId == 0) 4 else 3), "VecCiiHost: numSrcLanes must be 4 for port 0 and 3 for port 1")
+  //@req-spec-hxi2.e17
+  require(coprocKind == "vpu" || coprocKind == "crypto", "VecCiiHost: coprocKind must be vpu or crypto")
+
   //@req-spec-cii.a1
   require(usingRVV, "VecCiiHost: elaborated only under usingRVV (never rocket's usingVector)")
 
@@ -240,31 +310,49 @@ class VecCiiHost(implicit p: Parameters) extends BoomModule
   require(vecVLen == TtCiiCaracalPkg.CII_VLEN,
     s"VecCiiHost: vecVLen ($vecVLen) must equal CII_VLEN (${TtCiiCaracalPkg.CII_VLEN})")
 
-  val io = IO(new VecCiiHostIO)
+  val io = IO(new VecCiiHostIO(numSrcLanes, hxiId, speculative))
 
   val tags = Module(new VecCiiTagTable(
     nTags          = TtCiiCaracalPkg.CII_N_TAGS,
     tagBits        = ciiTagBits,
-    numSrcReqLanes = TtCiiCaracalPkg.CII_NUM_SRC_REQ,
+    //@req-spec-hxi2.e1
+    numSrcReqLanes = numSrcLanes,
     numWbLanes     = TtCiiCaracalPkg.CII_NUM_DST_WB,
-    maxMembers     = maxVecMembers))
+    maxMembers     = maxVecMembers,
+    //@req-spec-hxi2.e1
+    speculative    = speculative))
 
   val iss = Module(new VecCiiIssue(
     numCiiTags      = TtCiiCaracalPkg.CII_N_TAGS,
     ciiIssueCredits = TtCiiCaracalPkg.CII_N_ISS_CREDITS,
-    numIssueLanes   = TtCiiCaracalPkg.CII_NUM_INST_ISSUE))
+    numIssueLanes   = TtCiiCaracalPkg.CII_NUM_INST_ISSUE,
+    //@req-spec-hxi2.e1
+    hxiId           = hxiId,
+    //@req-spec-hxi2.e1
+    fuBit           = if (hxiId == 1) FC_HXI1 else -1))
 
   val opnd = Module(new VecCiiOperandServer(
-    numSrcLanes    = TtCiiCaracalPkg.CII_NUM_SRC_REQ,
-    srcReadLatency = 1))
+    //@req-spec-hxi2.e1
+    numSrcLanes    = numSrcLanes,
+    srcReadLatency = 1,
+    //@req-spec-hxi2.e1
+    hxiId          = hxiId))
 
-  val wb = Module(new VecCiiWriteback)
+  //@req-spec-hxi2.e3
+  val wb = Module(new VecCiiWriteback(hxiId, if (hxiId == 1) 3 else 2))
 
-  val done = Module(new VecCiiComplete)
+  //@req-spec-hxi2.e3
+  val done = Module(new VecCiiComplete(hxiId))
 
-  val flush = Module(new VecCiiFlush(nTags = TtCiiCaracalPkg.CII_N_TAGS))
+  //@req-spec-hxi2.e3
+  val flush = Module(new VecCiiFlush(nTags = TtCiiCaracalPkg.CII_N_TAGS, speculativeArg = Some(speculative)))
 
-  val coproc = Module(new TTCii(srcReuse, srcReuseFwd))
+  //@req-spec-hxi2.e17
+  //@req-spec-hxi2.a17
+  val coprocBB: BlackBox with HasTTCiiIO = if (coprocKind == "crypto") Module(new TTCiiCrypto(hxi1Zvkb, numSrcLanes))
+               else Module(new TTCii(srcReuse, srcReuseFwd, numSrcLanes))
+  coprocBB.suggestName("coproc")
+  val coproc: HasTTCiiIO = coprocBB
 
   coproc.io.clk        := clock
   coproc.io.core_reset := reset.asBool
@@ -347,7 +435,8 @@ class VecCiiHost(implicit p: Parameters) extends BoomModule
 
   //@req-spec-cii.b9
   //@req-spec-cii.b6
-  for (i <- 0 until TtCiiCaracalPkg.CII_NUM_SRC_REQ) {
+  //@req-spec-hxi2.e18
+  for (i <- 0 until numSrcLanes) {
     opnd.io.src_req(i).valid         := coproc.io.req_valid
     opnd.io.src_req(i).bits.tag       := coproc.io.req_tag(i * ciiTagBits + ciiTagBits - 1, i * ciiTagBits)
     opnd.io.src_req(i).bits.op_id     := coproc.io.req_op_id(i * srcIdBits + srcIdBits - 1, i * srcIdBits)
@@ -359,7 +448,8 @@ class VecCiiHost(implicit p: Parameters) extends BoomModule
   coproc.io.req_credit := opnd.io.req_credit
 
   coproc.io.dat_valid := opnd.io.src_data(0).valid
-  coproc.io.dat_data := Cat((TtCiiCaracalPkg.CII_NUM_SRC_DAT_RSP - 1 to 0 by -1).map(i => opnd.io.src_data(i).bits.data))
+  //@req-spec-hxi2.e18
+  coproc.io.dat_data := Cat((TtCiiCaracalPkg.CII_NUM_SRC_DAT_RSP - 1 to 0 by -1).map(i => if (i < numSrcLanes) opnd.io.src_data(i).bits.data else 0.U(vecVLen.W)))
 
   //@req-spec-cii.b1
   //@req-spec-cii.b2
@@ -390,8 +480,11 @@ class VecCiiHost(implicit p: Parameters) extends BoomModule
       ("last", wbStatusTyped.last)))
   }
 
-  io.int_wb := wb.io.int_wb
-  io.fp_wb  := wb.io.fp_wb
+  //@req-spec-hxi2.g8
+  if (hxiId == 0) {
+    io.int_wb.get := wb.io.int_wb
+    io.fp_wb.get  := wb.io.fp_wb
+  }
 
   //@req-spec-cii.c8
   //@req-spec-cii.c9
@@ -408,7 +501,8 @@ class VecCiiHost(implicit p: Parameters) extends BoomModule
   done.io.beat := wb.io.beat
   io.group_done := done.io.group_done
   io.clr_rob    := done.io.clr_rob
-  io.rob_flags  := done.io.rob_flags
+  //@req-spec-hxi2.g8
+  if (hxiId == 0) { io.rob_flags.get := done.io.rob_flags }
 
   tags.io.free := done.io.free_tag
   flush.io.free := done.io.free_tag
@@ -427,7 +521,7 @@ class VecCiiHost(implicit p: Parameters) extends BoomModule
   tags.io.kill_all := flush.io.kill_all
   done.io.kill_all := flush.io.kill_all
 
-  if (srcReuse) {
+  if (srcReuse && speculative) {
     tags.io.alloc_br_mask.get        := iss.io.alloc_br_mask
     tags.io.br_resolve_mask.get      := io.br_resolve_mask.get
     tags.io.br_mispredict_mask.get   := io.br_mispredict_mask.get

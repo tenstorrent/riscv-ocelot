@@ -73,7 +73,17 @@ class VDecode(implicit p: Parameters) extends BoomModule
     // ---- 1. Recognition ----
     val is_OP_V   = inst(6, 0) === 0x57.U
     val is_vset_f3 = funct3 === "b111".U
-    val is_arith_w = is_OP_V && !is_vset_f3
+    //@req-spec-hxi2.b6
+    //@req-spec-hxi2.b25
+    val zvkb_match = if (usingHxi2) {
+      val is_ivv_ivx = funct3 === OPIVV || funct3 === OPIVX
+      (is_ivv_ivx && (funct6 === "b000001".U || funct6 === "b010101".U || funct6 === "b010100".U)) ||
+      (funct3 === OPIVI && funct6(5, 1) === "b01010".U) ||
+      (funct3 === OPMVV && funct6 === "b010010".U && (vs1f === "b01000".U || vs1f === "b01001".U))
+    } else false.B
+    //@req-spec-hxi2.b6
+    //@req-spec-hxi2.b25
+    val is_arith_w = is_OP_V && !is_vset_f3 && !zvkb_match
     io.is_arith(w) := is_arith_w
 
     //@req-spec-core.c3

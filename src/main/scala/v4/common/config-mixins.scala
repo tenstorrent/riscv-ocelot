@@ -929,6 +929,15 @@ class WithVecScalarSnoop extends Config((site, here, up) => {
   }
 })
 
+//@req-spec-hxi2.j3
+class WithHxi2 extends Config((site, here, up) => {
+  case TilesLocated(InSubsystem) => up(TilesLocated(InSubsystem), site) map {
+    case tp: BoomTileAttachParams => tp.copy(tileParams = tp.tileParams.copy(core = tp.tileParams.core.copy(
+      vector = tp.tileParams.core.vector.map(_.copy(numHxi = 2)))))
+    case other => other
+  }
+})
+
 //@req-spec-rename.c1
 // No fragment here adds an option to disable the committed rename map table
 // (rename-maptable.scala declares com_map_table unconditionally); vector
