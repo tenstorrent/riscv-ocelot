@@ -199,7 +199,41 @@ from Tenstorrent Inc.
        `enableVector` is true and `vector` is `None` — uncompilable, and giving it a
        tier-independent default would be a lie for every tier but one.
 
+  ---- Debug-layer fields (present in the committed generated file; a regeneration must keep them) ----
+
+  `stallReportCycles` is an `Int`, default 2000: the number of cycles a structure may
+  sit without progress before the debug-layer watchdogs dump their state. It is below
+  the core's `boom_timeout` so the dump precedes the hang. Consumed by the vector
+  watchdogs (the LCB and the element queues).
+
+  `enableVecCosimCheck` is a `Boolean`, default TRUE: the commit-time architectural VRF
+  read that feeds the Whisper cosim vector compare. It costs `coreWidth * maxMembers` read
+  muxes and is simulation-only, so a physical build sets it false. It defaults true
+  because an unchecked vector register file let a broken `vmv.v.i` pass as green, and a
+  verification facility that is off unless someone remembers to enable it is the defect
+  this closes. Consumed by `BoomCoreParams` and the VRF debug read path.
+
+  `numVecWbPorts` and `numVecClrPorts` keep their position as fields ONLY in the sense
+  that the HXI2 delta below supersedes them: they become derived values.
+
   ===> EVERY FIELD OF THIS CASE CLASS MUST HAVE A DEFAULT, for that same reason.
+
+  ---- HXI2 DELTA (`usingHxi2` only) ----
+
+//@req-spec-hxi2.a1
+`numHxi` is an `Int`, 1 or 2, default 1. It is the number of HXI coprocessor ports:
+port 0 is the existing VPU path and port 1 is the crypto coprocessor. With the
+default the machine is bit-identical to the pre-feature design.
+
+//@req-spec-hxi2.a2
+`hxi1Kind` is a `String`, default "crypto", the only legal value; it names the
+coprocessor behind port 1 and selects the `coprocKind` of the second `VecCiiHost`.
+
+//@req-spec-hxi2.a14
+`hxi1Zvkb` is a `Boolean`, default false, enabling the Zvkb subset on port 1. It
+drives the `ENABLE_ZVKB` parameter of the port-1 BlackBox and gates the Zvkb terms
+in `VCryptoDecode` and `VDecode`. With it false the Zvkb encodings decode illegal on
+a two-port build.
   <|end_parameters|>
 
   <|begin_ports|>
@@ -248,9 +282,17 @@ from Tenstorrent Inc.
 
   ---- Derived widths ----
 
-  `vecPregSz` is `log2Ceil(numVecPhysRegisters)`, 7 bits at the default 96.
+  `vecPregSz` is `log2Ceil(numVecPhysRegisters)`, 7 bits at the default 128.
   `vlPregSz` is `log2Ceil(numVlPhysRegisters)`, 6 bits at the default 64.
   `elenBytes` is `eLen / 8`.
+
+  `ldRespTagSz` is `log2Ceil(ldRespTags)`, the width of the load-beat response tag
+  (`uop.v_mem_tag`); 3 bits at the default 8.
+
+  `resvPtrSz` is `log2Ceil(ssiQueueEntries) + 1`, 10 bits at the default 512. The +1 is
+  VecElemQueue's full/empty-disambiguating carry bit. Every cross-module element-queue
+  pointer (reservation base, rollback tail, squash tail) uses THIS width; dropping the
+  bit makes "full" and "empty" the same value at the receiving queue.
 
   `maxVecVL` is the largest architecturally reachable VL, which is VLMAX at the
   widest LMUL and narrowest SEW: `VLEN * LMUL / SEW` with `LMUL = maxMembers`
@@ -355,9 +397,35 @@ from Tenstorrent Inc.
   Require `srcReuse` whenever `srcReusePreReady` or `srcReuseFwd` is set, as
   class-body requires on the case class alongside the other field-only checks.
 
+  Require, as class-body requires on the case class, `isPow2(ssiQueueEntries) &&
+  isPow2(usQueueEntries)` and `(2 * ssiQueueEntries) % (2 * usQueueEntries) == 0`. The
+  reservation tracks all six queue tails in ONE width (`2 * ssiQueueEntries`) and a
+  unit-stride queue's own pointer is that value truncated; the truncation is exact only
+  under these two conditions. The file imports `chisel3.util.{log2Ceil, isPow2}`.
+
   Require `dcacheArbiterMode` is one of "single" or "dual-dynamic", failing
   elaboration on anything else rather than defaulting silently — a mistyped
   mode that fell back to "single" would look like a performance bug much later.
+
+  ---- HXI2 DELTA (dual-HXI, docs_caracal/src/hxi2.rst; elaborated only when `usingHxi2`) ----
+
+//@req-spec-hxi2.a5
+`numVecWbPorts` and `numVecClrPorts` CEASE to be case-class fields. They become
+derived values `3 + (numHxi - 1)` on `HasVectorParams`. This supersedes the earlier
+paragraph that declares them as fields with default 3: nothing may set them, and no
+config in the tree does. At the default `numHxi` they evaluate to 3.
+
+//@req-spec-hxi2.a11
+At `numHxi = 1` every derived count is a Scala `Int` equal to today's value:
+`numVecWbPorts` 3, `numVecClrPorts` 3, and (in `VecRegFile`) 9 read ports and
+`1 + lsuWidth` write ports. This is the identity argument's clause 2.
+
+//@req-spec-hxi2.a6
+Add elaboration requires: `numHxi == 1 || numHxi == 2`; `usingHxi2` implies `usingRVV`;
+`hxi1Kind == "crypto"`. `usingHxi2` is the derived Scala `Boolean` `numHxi == 2`.
+
+//@req-spec-hxi2.a3
+`IQ_SZ` and `FC_SZ` are not parameters of this node and must not change for dual-HXI.
   <|end_logic|>
 
 <|end_module|>

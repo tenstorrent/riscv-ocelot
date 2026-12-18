@@ -117,7 +117,9 @@ class VecCiiTagTableIO(
   val nTags:          Int,
   val tagBits:        Int,
   val numSrcReqLanes: Int,
-  val numWbLanes:     Int)
+  val numWbLanes:     Int,
+  //@req-spec-hxi2.e11
+  val speculative:    Boolean = true)
   (implicit p: Parameters) extends BoomBundle
 {
   val alloc         = Input(Valid(new VecCiiTagEntry))
@@ -126,10 +128,11 @@ class VecCiiTagTableIO(
   val wb_lookup     = Vec(numWbLanes, new VecCiiWbLookupIO)
   val free          = Input(Valid(UInt(tagBits.W)))
   val kill_all      = Input(Bool())
-  val alloc_br_mask       = if (srcReuse) Some(Input(UInt(maxBrCount.W))) else None
-  val br_resolve_mask     = if (srcReuse) Some(Input(UInt(maxBrCount.W))) else None
-  val br_mispredict_mask  = if (srcReuse) Some(Input(UInt(maxBrCount.W))) else None
-  val cop_clear           = if (srcReuse) Some(Output(Bool())) else None
+  //@req-spec-hxi2.e11
+  val alloc_br_mask       = if (srcReuse && speculative) Some(Input(UInt(maxBrCount.W))) else None
+  val br_resolve_mask     = if (srcReuse && speculative) Some(Input(UInt(maxBrCount.W))) else None
+  val br_mispredict_mask  = if (srcReuse && speculative) Some(Input(UInt(maxBrCount.W))) else None
+  val cop_clear           = if (srcReuse && speculative) Some(Output(Bool())) else None
   val debug = new Bundle {
     val valid  = Output(UInt(nTags.W))
     val killed = Output(UInt(nTags.W))
@@ -141,7 +144,9 @@ class VecCiiTagTable(
   val tagBits:        Int = 4,
   val numSrcReqLanes: Int = 4,
   val numWbLanes:     Int = 1,
-  val maxMembers:     Int = 8)
+  val maxMembers:     Int = 8,
+  //@req-spec-hxi2.e11
+  val speculative:    Boolean = true)
   (implicit p: Parameters) extends BoomModule
 {
   require(usingRVV, "VecCiiTagTable: elaborated only under usingRVV (never rocket's usingVector)")
@@ -154,7 +159,7 @@ class VecCiiTagTable(
   require(maxMembers == vectorParams.maxMembers,
     s"VecCiiTagTable: maxMembers ($maxMembers) must equal vectorParams.maxMembers (${vectorParams.maxMembers})")
 
-  val io = IO(new VecCiiTagTableIO(nTags, tagBits, numSrcReqLanes, numWbLanes))
+  val io = IO(new VecCiiTagTableIO(nTags, tagBits, numSrcReqLanes, numWbLanes, speculative))
 
   //@req-spec-cii.b11
   val entries    = Reg(Vec(nTags, new VecCiiTagEntry))
@@ -172,8 +177,10 @@ class VecCiiTagTable(
   }
 
   val brKillNow = Wire(Vec(nTags, Bool()))
-  def brKilled(tag: UInt): Bool = if (srcReuse) brKillNow(tag) else false.B
-  if (srcReuse) {
+  //@req-spec-hxi2.e11
+  def brKilled(tag: UInt): Bool = if (srcReuse && speculative) brKillNow(tag) else false.B
+  //@req-spec-hxi2.e11
+  if (srcReuse && speculative) {
     //@req-spec-srcreuse.e2
     val tag_br_mask = RegInit(VecInit(Seq.fill(nTags)(0.U(maxBrCount.W))))
     val resolve     = io.br_resolve_mask.get

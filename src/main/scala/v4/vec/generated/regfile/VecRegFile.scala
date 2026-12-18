@@ -104,13 +104,13 @@ class VecRegFile(implicit p: Parameters) extends BoomModule
   require(usingRVV, s"VecRegFile instantiated with usingRVV=false")
 
   //@req-spec-vrf.f2
-  val numReadPorts: Int = 9
-  require(numReadPorts == 9,
-    s"VecRegFile: numReadPorts ($numReadPorts) must be 9 (R0-R8 is a fixed port count)")
+  val numReadPorts: Int = 9 + 3 * (numHxi - 1) //@req-spec-hxi2.f3
+  require(numReadPorts == 9 + 3 * (numHxi - 1), //@req-spec-hxi2.j2
+    s"VecRegFile: numReadPorts ($numReadPorts) must be 9 + 3 * (numHxi - 1) (R0-R8 fixed, R9-R11 for port 1)")
 
   //@req-spec-vrf.f3
   //@req-spec-vrf.g20
-  val numWritePorts: Int = 1 + lsuWidth
+  val numWritePorts: Int = 1 + lsuWidth + (numHxi - 1) //@req-spec-hxi2.f5
   require(lsuWidth >= 1 && lsuWidth <= 2,
     s"VecRegFile: lsuWidth ($lsuWidth) must be in [1, 2] (numWritePorts = 1 + lsuWidth must be 2 or 3)")
 

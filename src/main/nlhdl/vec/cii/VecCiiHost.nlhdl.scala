@@ -88,7 +88,7 @@ from Tenstorrent Inc.
             `ready` and hence of that signal, so squashing on a denial closes a
             combinational loop.
             CONSEQUENCE FOR `valid` BELOW: it must be raised off the PRE-SQUASH
-            grant (`io.iss_presquash_valid`, exported by `VecIssueUnit`) for the
+            grant (`io.iss_presquash_valid`, an input of this module driven from `VecIssueUnit`'s `iss_uops_presquash_valid(0)` by VecPipeline) for the
             same loop reason. A squashed grant then issues one harmless read whose
             response nothing consumes — `iss` still registers `s1_valid` from the
             SQUASHED `io.iss.valid`.
@@ -209,6 +209,15 @@ from Tenstorrent Inc.
   either flag false there is no attach, no coprocessor and no vector ALU of any
   kind, and the emitted RTL is bit-identical to pre-Caracal BOOM v4. Absent, not
   tied off.
+
+  ---- HXI2 DELTA (`usingHxi2` only) ----
+
+//@req-spec-hxi2.e1
+The module is parameterized by `hxiId : Int` (0 or 1, default 0), `numSrcLanes : Int` (default 4; port 1 binds 3),
+`speculative : Boolean` (default `srcReuse`; port 1 binds false) and `coprocKind : String` ("vpu" default, "crypto").
+With the port-0 values it is exactly today's module, and `VecPipeline` binds them so. Additionally `require(hxiId == 0
+|| usingHxi2)` and `require(numSrcLanes == (if (hxiId == 0) 4 else 3))`, and the same value is bound to
+`opnd.numSrcLanes` and `tags.numSrcReqLanes` so the two cannot differ.
   <|end_parameters|>
 
   <|begin_ports|>
@@ -869,6 +878,39 @@ from Tenstorrent Inc.
   corpus requirement covers stale-dest readiness; the prior M2 implementation
   needed exactly this (`pvold_busy`) to avoid a hang. It is VecIssueSlot's port
   to add, not this node's, and it is reported rather than silently added.
+
+  ---- HXI2 DELTA (dual-HXI, docs_caracal/src/hxi2.rst; elaborated only when `usingHxi2`) ----
+
+//@req-spec-hxi2.a17
+The flat BlackBox bundle `VecCiiHostIO` (and its `TTCii` BlackBox io) takes a Src-Request lane-count constructor parameter
+`numSrcLanes`, default `CII_NUM_SRC_REQ` (4); port 0 uses the default, port 1 constructs it with 3. The wire keeps the 4-lane
+BlackBox width (the SV contract is fixed at 4): the Chisel-side request decode, tag-table lookup and VRF read ports are sized by
+`numSrcLanes`, lane 3 of `req_*` is ignored and lane 3 of `dat_*` is driven to zero. `VecBundles` needs no HXI2 change.
+
+//@req-spec-hxi2.e3
+//@req-spec-hxi2.e4
+Every `VecCiiHost` owns its own tag table (16 tags), issue and Src-Data credit counters, `VecCiiFlush`, flat BlackBox
+and relay. No tag, credit or kill state crosses between the two instances; the only shared wiring is outside this
+module (VecPipeline's grant fan-out and the shared scalar/`pvl`/CSR read path).
+
+//@req-spec-hxi2.e18
+Port 1 uses Src-Request lanes 0-2. Of the flat 4-lane `req_*` bundle, lane 3 is ignored (the coprocessor wrapper drives
+it to zero); of the flat `dat_*` bundle, lane 3 is driven to zero. `opnd` is elaborated with 3 lanes.
+
+//@req-spec-hxi2.g8
+Port 1 has no scalar-result write path: `int_wb` and `fp_wb` are not elaborated when `hxiId == 1`, `clr_rob` is the only
+completion output besides `group_done`, and `rob_flags` is absent.
+
+//@req-spec-hxi2.h7
+The coprocessor on port 1 executes the ops of its port in order; ops of the two ports are independent. The host relies on
+nothing stronger than tag-matched completion.
+
+//@req-spec-hxi2.e17
+Both BlackBox instances take `core_reset` (active-high, un-inverted) as the reset port; the polarity crossing is inside
+each wrapper. `coprocKind == "crypto"` selects the BlackBox `tt_cii_host_wrap_crypto` and its resource list (the crypto tree
+under src/main/sv/v4/crypto/ plus the shared tt-cii files through one shared helper, registered once by path), and drives
+the `ENABLE_ZVKB` parameter from `hxi1Zvkb`. `"vpu"` selects `tt_cii_host_wrap` exactly as today. The instantiation list
+carries both wrappers with counts `1 - hxiId` and `hxiId` (hierarchy.yaml).
   <|end_logic|>
 
 <|end_module|>

@@ -35,7 +35,7 @@ class VecIssueUnitIO(
   val issueWidth:        Int,
   val numIntWakeupPorts: Int,
   val numFpWakeupPorts:  Int,
-  val numVecWbPorts:     Int,
+  override val numVecWbPorts:     Int,
   val isAluQueue:        Boolean,
   val pnrGate:           Boolean)(implicit p: Parameters) extends BoomBundle
 {
@@ -77,7 +77,7 @@ class VecIssueUnit(
   val numIntWakeupPorts: Int,
   val pnrGate:           Boolean = false,
   val numFpWakeupPorts:  Int = 0,
-  val numVecWbPorts:     Int)(implicit p: Parameters) extends BoomModule
+  override val numVecWbPorts:     Int)(implicit p: Parameters) extends BoomModule
 {
   // =========================================================================
   // ---- Elaboration-time Booleans; no hardware ever compares `iqType` ----
@@ -347,7 +347,13 @@ class VecIssueUnit(
   //@req-spec-srcreuse.d4
   val inOrder = isAluQueue && srcReuse
   val older_pending = (0 until numIssueSlots) map { i =>
-    if (inOrder && i > 0) {
+    if (inOrder && i > 0 && usingHxi2) {
+      //@req-spec-hxi2.d15
+      //@req-spec-hxi2.d16
+      //@req-spec-hxi2.d17
+      !issue_slots(i).iss_uop.hxi_id.get && (0 until i).map(j =>
+        issue_slots(j).valid && !issue_slots(j).iss_uop.iw_issued && !issue_slots(j).iss_uop.hxi_id.get).reduce(_ || _)
+    } else if (inOrder && i > 0) {
       (0 until i).map(j => issue_slots(j).valid && !issue_slots(j).iss_uop.iw_issued).reduce(_ || _)
     } else false.B
   }

@@ -485,7 +485,8 @@ class DecodeUnit(implicit p: Parameters) extends BoomModule
   // neither of which is in F_table, and stop them trapping.
   val v_opcode = if (usingRVV) {
     val vw = inst(14,12).isOneOf(0.U, 5.U, 6.U, 7.U)
-    inst(6,0) === "b1010111".U || (inst(6,0) === "b0000111".U && vw) || (inst(6,0) === "b0100111".U && vw)
+    inst(6,0) === "b1010111".U || (inst(6,0) === "b0000111".U && vw) || (inst(6,0) === "b0100111".U && vw) ||
+      (if (usingHxi2) inst(6,0) === 0x77.U else false.B) //@req-spec-hxi2.b5
   } else false.B
   // v_legal additionally requires vector state to be enabled. Kept SEPARATE from
   // v_opcode: the vector decoders recognize an instruction from `inst` alone and
@@ -538,6 +539,10 @@ class DecodeUnit(implicit p: Parameters) extends BoomModule
     uop.iq_type(IQ_V_ALU)   := false.B
     uop.is_vec.get          := false.B
     uop.is_shared.get       := false.B
+    if (usingHxi2) {
+      uop.hxi_id.get        := false.B //@req-spec-hxi2.b5
+      uop.v_vs2_single.get  := false.B //@req-spec-hxi2.b5
+    }
     uop.is_vl_producer.get  := false.B
     //@req-spec-srcreuse.b21
     if (srcReuse) { uop.src_reuse_hint.get := 0.U }

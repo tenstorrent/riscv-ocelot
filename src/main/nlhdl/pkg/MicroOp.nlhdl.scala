@@ -386,6 +386,23 @@ from Tenstorrent Inc.
   uop must carry it as zero: `DecodeUnit` does `uop := io.enq.uop` from a bundle
   the frontend sets `:= DontCare`, so the field needs the same explicit default on
   the scalar path as every other added field.
+
+  ---- HXI2 DELTA (dual-HXI, docs_caracal/src/hxi2.rst; elaborated only when `usingHxi2`) ----
+
+//@req-spec-hxi2.b8
+Add `hxi_id`, a `Bool`, next to `is_vec`, elaborated only when `usingRVV && usingHxi2`
+(both Scala `Boolean`s, like `src_reuse_hint`). 1 marks a uOP bound for the port-1
+crypto coprocessor; 0 for every other uOP. It is written by `VCryptoDecode` and
+defaulted false by `DecodeUnit`. It is read by `VecRenameSpace` (`is_hxi`), the
+`IQ_V_ALU` slots and unit (per-port eligibility and in-order rule) and the CII hosts
+(grant acceptance). With `numHxi = 1` the field does not exist.
+
+//@req-spec-hxi2.c6
+Add `v_vs2_single`, a `Bool`, elaborated only when `usingRVV && usingHxi2`. True when
+the uOP's `vs2` source is exactly one register: the port-1 `.vs` forms (vaesdm, vaesdf,
+vaesem, vaesef, vaesz and vsm4r `.vs`). It is written by `VCryptoDecode`, defaulted false
+by `DecodeUnit`, and read by `VecMapTable`, `VecRenameSpace`, `VecBusyTable` and the
+`IQ_V_ALU` slots. It is never true on a port-0 uOP.
   <|end_logic|>
 
 <|end_module|>
@@ -516,4 +533,8 @@ MicroOp`. Before adding a field, take that fan-in as the review list.
          resolve it either way — and still mis-route at run time. The check is a
          read of the `DecodeUnit` delta plus an assertion that these bits are
          false on every uop with `is_vec` clear; it is never a clean (f) diff.
+
+  HXI2 addition, in scope: two gated `Bool` fields in `class MicroOp`, `hxi_id` and
+  `v_vs2_single`, each declared under `if (usingRVV && usingHxi2)`, next to `is_vec`.
+  Must not regress: with `usingHxi2` false no field, width or port of `MicroOp` changes.
 <|end_edit_scope|>

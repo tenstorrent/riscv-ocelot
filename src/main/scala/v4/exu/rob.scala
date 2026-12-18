@@ -78,6 +78,7 @@ class RobIo(
   // group-done, VecCiiComplete, VecGroupCopy). usingRVV-gated: with vectors
   // disabled RT_VEC entries do not exist, so this port is ABSENT, not tied
   // off, and the elaborated ROB reverts to the pre-Caracal one.
+  //@req-spec-hxi2.g6
   val vec_clr_bsy      = if (usingRVV) Some(Input(Vec(vectorParams.numVecClrPorts, Valid(UInt(robAddrSz.W))))) else None
 
   // Group-safe: all of this instruction's element addresses have been
@@ -88,6 +89,7 @@ class RobIo(
 
   // CSR side effects of vector arithmetic (fflags/vxsat), applied at
   // commit, lane-for-lane with vec_clr_bsy above.
+  //@req-spec-hxi2.g6
   val vec_rob_flags    = if (usingRVV) Some(Input(Vec(vectorParams.numVecClrPorts, Valid(new VecRobFlags)))) else None
 
   // Asserted for one cycle when a committing entry had vxsat set; wired to

@@ -127,6 +127,15 @@ from Tenstorrent Inc.
   here only because this node does the slicing and must use the same values.
   `coreWidth * maxMembers` sizes the debug read ports (zero when the vector-cosim-check
   parameter is clear), and `robAddrSz` sizes the trace side-band.
+
+  ---- HXI2 DELTA (`usingHxi2` only) ----
+
+//@req-spec-hxi2.f3
+`numReadPorts` is `9 + 3 * (numHxi - 1)`, derived from `VectorParams`; the hard `require(numReadPorts == 9)` is
+REMOVED (//@req-spec-hxi2.j2) and replaced by `require(numReadPorts == 9 + 3 * (numHxi - 1))`.
+
+//@req-spec-hxi2.f5
+`numWritePorts` is `1 + lsuWidth + (numHxi - 1)`, with the existing `require(lsuWidth >= 1 && lsuWidth <= 2)`.
   <|end_parameters|>
 
   <|begin_ports|>
@@ -293,6 +302,12 @@ from Tenstorrent Inc.
 
   `io.trace_en` (`Input(Bool())`,
   the `vec_trace_en` member of the same interface) is ANDed into the trace gate.
+
+  ---- HXI2 DELTA (`usingHxi2` only) ----
+
+//@req-spec-hxi2.j2
+The port-count requirement `numReadPorts == 9` is removed from this node's text; the replacement formula is in the
+parameters section.
   <|end_ports|>
 
   <|begin_logic|>
@@ -531,6 +546,21 @@ from Tenstorrent Inc.
 
   Removing every trace call site and the debug output must leave behaviour
   bit-identical: no functional register, no counter, no wire functional logic reads.
+
+  ---- HXI2 DELTA (dual-HXI, docs_caracal/src/hxi2.rst; elaborated only when `usingHxi2`) ----
+
+//@req-spec-hxi2.f1
+Port 1 owns dedicated, statically partitioned VRF ports; there is no arbitration between the HXI ports and none is
+required, exactly as for the LSU and port 0. The partition is the only reason the CII never stalls on a port.
+
+//@req-spec-hxi2.f2
+Read ports R9, R10 and R11 serve Src-Request lanes 0, 1 and 2 of port 1 (indices 9..11). They exist only when
+`usingHxi2`; R0-R8 are unchanged.
+
+//@req-spec-hxi2.f4
+Write port W3 at index `lsuWidth + 1` serves the single Writeback lane of port 1. The write array stays compacted in
+canonical order W0, W1 (only at `lsuWidth = 2`), W2 (port 0), W3 (port 1). Port 1's mask is the coprocessor's own byte
+mask and the data is written verbatim, as for W2.
   <|end_logic|>
 
 <|end_module|>

@@ -394,6 +394,17 @@ from Tenstorrent Inc.
   too. The requirement demands the bit on FENCE and SFENCE_VMA and forbids it
   nowhere, so the baseline satisfies it; the extra bit on `fence.i` is
   pre-existing BOOM behaviour and must not be "corrected" here.
+
+  ---- HXI2 DELTA (dual-HXI, docs_caracal/src/hxi2.rst; elaborated only when `usingHxi2`) ----
+
+//@req-spec-hxi2.b5
+`v_opcode` gains the positive match `inst(6,0) === 0x77` ONLY when `usingHxi2` (a Scala `Boolean`); otherwise the term is
+absent and 0x77 stays illegal exactly as today. The match is positive, in the same style as the vector LOAD-FP/STORE-FP
+width match, so a 0x77 word reaches `VecDecode` and `VCryptoDecode`, which owns the legal/illegal decision for it.
+
+Default the two new gated MicroOp fields, `hxi_id` and `v_vs2_single`, to false alongside the existing vector-field
+defaults (`is_vec`, `is_shared`, ...). They are elaborated only under `usingRVV && usingHxi2`; the defaults carry the same
+guard. A scalar uOP otherwise carries a don't-care copy into dispatch, where `hxi_id` selects a CII port.
   <|end_logic|>
 
 <|end_module|>
@@ -531,4 +542,7 @@ Instantiates nothing, today or after the delta.
         unconditional over lanes, because `vconfig` must reach every uop that can
         allocate a `br_tag`;
       - any register, pipeline stage or `RegNext` anywhere in `DecodeUnit`.
+
+  HXI2 addition, in scope: one gated term in `v_opcode`, and two gated default assignments (`hxi_id`, `v_vs2_single`).
+  Must not regress: with `usingHxi2` false no term, field or default is added.
 <|end_edit_scope|>

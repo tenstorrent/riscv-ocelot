@@ -209,6 +209,12 @@ from Tenstorrent Inc.
   issue.f15 asks for: this module is the only slot with vector match ports, and
   BOOM's scalar `IssueSlot` gains none of them — the scalar queues keep their
   exact baseline port list.
+
+  ---- HEAD RECONCILIATION (members present in the committed generated file; a regeneration must keep them) ----
+
+`live_busytable` — `Input(Bits(numVecPhysRegs.W))`. `liveBusyOf(prns)` indexes it by each tracker's own `prns`, and the result drives
+`io.live_busy` of `rdy_vs1`, `rdy_vs2`, `rdy_vs3`, `rdy_vm` and (when present) `rdy_vold`. The ALU slot also emits a guarded trace
+line on the rising edge of each matcher's ready (`traceMatcherReadyRise`), off by default.
   <|end_ports|>
 
   <|begin_logic|>
@@ -839,6 +845,46 @@ from Tenstorrent Inc.
   described in VecGroupReady — which the fifth instance shares with the other
   four at no extra decode cost — never a pipeline register here and never
   dropping this matcher.
+
+  ---- HXI2 DELTA (dual-HXI, docs_caracal/src/hxi2.rst; elaborated only when `usingHxi2`) ----
+
+`usingHxi2` is a Scala `Boolean`; every term below exists only when it is true and only in the
+`isAluSlot` instance, so the load and store queue slots and every `numHxi = 1` slot are unchanged.
+
+//@req-spec-hxi2.c8
+The `vs2` group-ready term (`rdy_vs2`) is given `members = Mux(v_vs2_single, 1.U, v_emul)` instead of
+`members = v_emul`. `VecGroupReady` itself is unchanged: it already treats members at or above
+`members` as ready.
+
+//@req-spec-hxi2.d7
+Port-1 eligibility. For a slot whose uOP has `hxi_id = 1`, `eligible := request && brResolved` in
+EVERY mode including `srcReuse`, where `brResolved = (next_uop.br_mask === 0.U) && !killed`. Port-0
+eligibility is exactly today's: `brResolved` or `pastPnr` under the `+vec_strict_pnr` plusarg when
+`srcReuse` is false, `request` alone when `srcReuse` is true. The port-1 term is selected by a runtime
+mux on `slot_uop.hxi_id`, since both kinds of uOP occupy the same slot hardware.
+
+//@req-spec-hxi2.d10
+The `+vec_no_pnr_gate` plusarg (measurement only) is ANDed with `!slot_uop.hxi_id`: it can never
+open the gate for a port-1 uOP. `+vec_strict_pnr` may only tighten the port-1 term (add the
+past-PNR requirement); it can never relax it.
+
+//@req-spec-hxi2.d18
+Consequence, asserted: a granted port-1 uOP has `br_mask === 0.U`, so no branch mispredict can kill it
+after the grant; only an older exception or ROB-head flush can, which the kill contract covers. The
+host's port-1 tag table therefore carries no branch kill state.
+
+//@req-spec-hxi2.d19
+A port-1 slot waits on `pvl_busy` exactly as an ALU slot does (the issue packet carries `vl`); no change.
+
+//@req-spec-hxi2.i2
+A slot reading a register produced by the other port waits on the ordinary group-done wakeup: both
+ports' group-done lanes (lane 1 for port 0, lane 3 for port 1) feed every slot's matchers, so a
+cross-port RAW needs no special case.
+
+The old-destination dependency needs no change: `rdy_vold` is armed for every ALU slot whose uOP has
+`v_is_whole_reg` clear, and `VCryptoDecode` leaves it clear for every port-1 op.
+
+`hxi_id` is exported on the slot's `iss_uop` so `VecIssueUnit` can form its per-port in-order term.
   <|end_logic|>
 
 <|end_module|>

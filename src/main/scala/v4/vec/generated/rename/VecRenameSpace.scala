@@ -221,12 +221,13 @@ class VecRenameSpace(
       map_reqs(w).emul := 1.U
     }
     map_reqs(w).valid := ren2_mask(w) && u.is_vec.get
+    if (usingHxi2) { map_reqs(w).vs2_single.get := (if (vectorInstance) u.v_vs2_single.get else false.B) } //@req-spec-hxi2.c13
 
     if (reuse) {
       //@req-spec-srcreuse.b21
       //@req-spec-srcreuse.b17
       //@req-spec-srcreuse.b23
-      val is_hxi   = u.is_vec.get && u.iq_type(IQ_V_ALU)
+      val is_hxi   = if (usingHxi2) u.is_vec.get && u.iq_type(IQ_V_ALU) && !u.hxi_id.get else u.is_vec.get && u.iq_type(IQ_V_ALU) //@req-spec-hxi2.d12
       val hintable = is_hxi && !u.is_shared.get
       val funct6   = u.inst(31, 26)
       val funct3   = u.inst(14, 12)
@@ -274,12 +275,12 @@ class VecRenameSpace(
       //@req-spec-srcreuse.h1
       //@req-spec-srcreuse.h2
       //@req-spec-srcreuse.h11
-      val src1_emul = MuxCase(dstn, Seq(
+      val src1_emul_tbl = MuxCase(dstn, Seq(
         (isRed || isMaskLogic || isCompress)     -> 1.U(emulSz.W),
         (is_narrowing || isWideVs2)              -> srcn,
         is_ei16                                  -> srcw,
         isWidenOther                             -> srcn))
-      val src2_emul = MuxCase(dstn, Seq(
+      val src2_emul_tbl = MuxCase(dstn, Seq(
         isRed                                    -> dstn,
         isMaskLogic                              -> 1.U(emulSz.W),
         isCompress                               -> dstn,
@@ -288,6 +289,8 @@ class VecRenameSpace(
         (is_narrowing || isWideVs2)              -> srcw,
         is_ei16                                  -> srcn,
         isWidenOther                             -> srcn))
+      val src1_emul = if (usingHxi2) Mux(u.hxi_id.get, u.v_emul.get, src1_emul_tbl) else src1_emul_tbl //@req-spec-hxi2.c15
+      val src2_emul = if (usingHxi2) Mux(u.hxi_id.get, Mux(u.v_vs2_single.get, 1.U(emulSz.W), u.v_emul.get), src2_emul_tbl) else src2_emul_tbl //@req-spec-hxi2.c15
       map_reqs(w).hintable.get := hintable
       map_reqs(w).claim.get    := dis_fire(w) && hintable
       map_reqs(w).clr_all.get  := dis_fire(w) && is_hxi && u.is_shared.get
@@ -419,6 +422,9 @@ class VecRenameSpace(
       false.B)
   }
   busytable.io.wakeups := io.wakeups
+  if (usingHxi2 && vectorInstance) {
+    for (w <- 0 until plWidth) { busytable.io.vs2_single.get(w) := ren2_uops(w).v_vs2_single.get } //@req-spec-hxi2.c13
+  }
 
   if (hasRenameWrite) {
     for (w <- 0 until plWidth) {
@@ -461,12 +467,13 @@ class VecRenameSpace(
       val busy = busytable.io.busy_resps(i)
       val emul = u.v_emul.get
 
-      def bypassHit(specBase: UInt): Bool =
-        (0 until maxGroupSize).map(m => m.U < emul && hitRow(i, groupRow(specBase, m)))
+      def bypassHit(specBase: UInt, nMem: UInt = emul): Bool =
+        (0 until maxGroupSize).map(m => m.U < nMem && hitRow(i, groupRow(specBase, m)))
           .foldLeft(false.B)(_ || _)
+      val vs2_emul = if (usingHxi2) Mux(u.v_vs2_single.get, 1.U(emulSz.W), emul) else emul //@req-spec-hxi2.c13
 
       val pvs1_busy_n = u.v_uses_vs1.get  && (busy.pvs1_busy.get  || bypassHit(u.lvs1.get))
-      val pvs2_busy_n = u.v_uses_vs2.get  && (busy.pvs2_busy.get  || bypassHit(u.lvs2.get))
+      val pvs2_busy_n = u.v_uses_vs2.get  && (busy.pvs2_busy.get  || bypassHit(u.lvs2.get, vs2_emul))
       val pvs3_busy_n = u.v_uses_vs3.get  && (busy.pvs3_busy.get  || bypassHit(u.lvs3.get))
       //@req-spec-srcreuse.c1
       //@req-spec-srcreuse.c2
@@ -496,7 +503,8 @@ class VecRenameSpace(
       val mr  = io.member_rdy.get(i)
       for (m <- 0 until maxGroupSize) {
         val vs1_rdy_n  = !u.v_uses_vs1.get  || (!mb.pvs1_busy(m)  && !hitRow(i, groupRow(u.lvs1.get, m)))
-        val vs2_rdy_n  = !u.v_uses_vs2.get  || (!mb.pvs2_busy(m)  && !hitRow(i, groupRow(u.lvs2.get, m)))
+        val vs2_rdy_b  = !u.v_uses_vs2.get  || (!mb.pvs2_busy(m)  && !hitRow(i, groupRow(u.lvs2.get, m)))
+        val vs2_rdy_n  = if (usingHxi2 && m > 0) vs2_rdy_b || u.v_vs2_single.get else vs2_rdy_b //@req-spec-hxi2.c13
         val vs3_rdy_n  = !u.v_uses_vs3.get  || (!mb.pvs3_busy(m)  && !hitRow(i, groupRow(u.lvs3.get, m)))
         val vold_rdy_n = !mb.pvold_busy(m) && !hitRow(i, groupRow(u.lvd.get, m))
         //@req-spec-srcreuse.c7

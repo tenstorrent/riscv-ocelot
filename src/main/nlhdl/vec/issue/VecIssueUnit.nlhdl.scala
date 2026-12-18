@@ -145,6 +145,13 @@ from Tenstorrent Inc.
   Every width comes from `MicroOp`'s field types, from `HasBoomCoreParameters`
   (`robAddrSz`, `FC_SZ`, `aluWidth`) or from VectorParams through
   `HasVectorParams`. No literal.
+
+  ---- HXI2 DELTA (`usingHxi2` only) ----
+
+//@req-spec-hxi2.a7
+`iq_v_alu`'s grant width stays exactly 1 at every `numHxi`; `VecCiiIssue`'s existing require stays and now guards
+both ports (one grant per cycle serves both). No new parameter is required for the queue itself: port 1 shares
+`iq_v_alu`.
   <|end_parameters|>
 
   <|begin_ports|>
@@ -240,6 +247,13 @@ from Tenstorrent Inc.
     element-queue RESERVATION port (see part 8 of the logic section).
   - Any `rob_flush` input taken combinationally from `rob.io.flush.valid` (part
     10), any second `iss_uops` stage, and any cross-queue grant or kill signal.
+
+  ---- HEAD RECONCILIATION (members present in the committed generated file; a regeneration must keep them) ----
+
+`iss_uops_presquash_valid` — `Output(Vec(issueWidth, Bool()))`, `VecInit(iss_uops.map(_.valid))`: each grant's valid BEFORE
+`int_squash_grant` is applied. This is the name consumers use (VecPipeline binds `cii.iss_presquash_valid :=
+iq_v_alu.io.iss_uops_presquash_valid(0)`); it must not be renamed.
+`live_busytable` — `Input(Bits(numVecPhysRegs.W))`, forwarded to every slot's `live_busytable`.
   <|end_ports|>
 
   <|begin_logic|>
@@ -664,6 +678,35 @@ from Tenstorrent Inc.
   ALREADY THIS DESIGN'S #1 TIMING RISK. Accepted against a silent wrong-data
   alternative. The mitigation order in the perf section is unchanged and the fifth
   instance shares the shared one-hot decode with the other four.
+
+  ---- HXI2 DELTA (dual-HXI, docs_caracal/src/hxi2.rst; elaborated only when `usingHxi2`) ----
+
+//@req-spec-hxi2.d14
+SECONDARY PATH. Without `srcReuse` the queue is not a FIFO: the oldest ELIGIBLE entry issues, and an entry is eligible for grant only
+if its port advertises (`fu_code_match` against `fu_types(0)`, which at `usingHxi2` is the two per-port bits: `FC_ALU`
+from `cii`, `FC_HXI1` from `cii1`). The `fu_types` input is unchanged in width (`FC_SZ`).
+
+//@req-spec-hxi2.d15
+//@req-spec-hxi2.d16
+PRIMARY PATH (`srcReuse` true is the default for dual-HXI builds). With `srcReuse` the existing strict in-order rule exists for port 0 only (the VPU cached register file needs
+program order). When `usingHxi2`, `older_pending(i)` is formed over entries `j < i` with the SAME `hxi_id` as slot `i`,
+and only slots whose uOP has `hxi_id = 0` are subject to it: slot `i` with `hxi_id = 1` has `older_pending = false`.
+So an entry is blocked only by older unissued entries of its own port, and port-1 entries are not in-order constrained.
+
+//@req-spec-hxi2.d17
+Consequence: a credit-starved port-1 entry cannot block a younger port-0 entry, and a credit-starved port-0 entry cannot
+block a port-1 entry. Without the per-port term the global in-order rule would let an older port-1 entry waiting for
+credit block every younger port-0 op.
+
+//@req-spec-hxi2.i4
+Exhausting tags or credits on port 1 makes only port-1 entries ineligible (their bit of `fu_types` is low); nothing else
+is affected.
+
+//@req-spec-hxi2.i5
+Among eligible entries the oldest wins the single grant, in either mode, so neither port starves the other.
+
+`hxi_id` of each slot is read from the slot's exported `iss_uop`. At `numHxi = 1` the field does not exist and
+`older_pending` is today's expression.
   <|end_logic|>
 
 <|end_module|>

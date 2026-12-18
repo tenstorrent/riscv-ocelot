@@ -193,6 +193,15 @@ from Tenstorrent Inc.
   beside the group-done ports, a `busy` output of any kind, and an AGGREGATED
   `stale_pvdest` busy bit in `VecBusyResp` (see part 10 — the per-member
   `pvold_busy` above is the whole of what D6 permits).
+
+  ---- HEAD RECONCILIATION (members present in the committed generated file; a regeneration must keep them) ----
+
+`live_busytable` — `Output(Bits(numPregs.W))`: the live busy table with THIS cycle's clears already applied (the same
+`busy_table_clr` view the rename read ports use), `io.live_busytable := busy_table`. It is broadcast to the issue slots so a
+source operand's readiness can be RE-DERIVED at any time instead of depending on catching a one-cycle `group_done` pulse. Also
+a `debug.busytable` output of the same width for trace.
+`VecBusyResp` takes a Boolean constructor parameter `vectorInstance` (true when `wakeupKind == "group_done"`): the
+`pvs1_busy`, `pvs2_busy`, `pvs3_busy`, `pvm_busy`, `pvtmp_busy` fields exist only when it is true and `pvl_busy` only when it is false.
   <|end_ports|>
 
   <|begin_logic|>
@@ -515,6 +524,17 @@ from Tenstorrent Inc.
   Still NOT read here, and not to be added by a generator: any per-PRN read
   driven by anything other than a `ren_uops` field, and any read on the VL
   instance beyond `pvl` (part 7).
+
+  ---- HXI2 DELTA (dual-HXI, docs_caracal/src/hxi2.rst; elaborated only when `usingHxi2`) ----
+
+//@req-spec-hxi2.c14
+The `pvs2_busy` read for a request with `vs2_single` set covers exactly ONE member (member 0); the
+busy bits of members `m > 0` are not read and never gate the request. The request port gains the
+Scala-gated `vs2_single : Bool` input from VecRenameSpace. Every other busy read is unchanged.
+
+`numWbPorts` is the group-done lane count `numVecWbPorts`, which is 4 at `numHxi = 2`: the clear
+side's matcher count follows it by name (no literal), and the assertion that it equals the connected
+group-done length is unchanged.
   <|end_logic|>
 
 <|end_module|>

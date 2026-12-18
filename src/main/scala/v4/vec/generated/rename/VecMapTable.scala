@@ -52,6 +52,8 @@ class VecMapReq(val emulSz: Int, val reuse: Boolean = false)(implicit p: Paramet
   val dbg_inst       = if (reuse) Some(UInt(32.W)) else None
   val dbg_vlmul_sign = if (reuse) Some(Bool()) else None
   val dbg_vlmul_mag  = if (reuse) Some(UInt(2.W)) else None
+  //@req-spec-hxi2.c6
+  val vs2_single = if (usingHxi2) Some(Bool()) else None
 }
 
 class VecMapResp(val pregSz: Int, val maxGroupSize: Int, val emulSz: Int, val reuse: Boolean = false)(implicit p: Parameters) extends BoomBundle
@@ -186,6 +188,16 @@ class VecMapTable(
     //@req-spec-rename.a10
     io.map_resps(i).pvs1 := groupReadBypassed(i, io.map_reqs(i).lvs1)
     io.map_resps(i).pvs2 := groupReadBypassed(i, io.map_reqs(i).lvs2)
+    if (usingHxi2) {
+      //@req-spec-hxi2.c7
+      //@req-spec-hxi2.c9
+      //@req-spec-hxi2.c11
+      when (io.map_reqs(i).vs2_single.get) {
+        for (m <- 1 until maxGroupSize) {
+          io.map_resps(i).pvs2(m) := singleReadBypassed(i, io.map_reqs(i).lvs2)
+        }
+      }
+    }
     //@req-spec-vrf.j7
     io.map_resps(i).pvs3 := groupReadBypassed(i, io.map_reqs(i).lvs3)
     io.map_resps(i).pvm  := singleReadBypassed(i, io.map_reqs(i).lvm)
@@ -206,6 +218,8 @@ class VecMapTable(
       val rq  = io.map_reqs(i)
       val st  = reuse_table(i)
       def elig(row: UInt): Bool = st.cop(row) && !st.used(row)
+      //@req-spec-hxi2.c12
+      val src2_emul_eff = if (usingHxi2) Mux(rq.vs2_single.get, 1.U(emulSz.W), rq.src2_emul.get) else rq.src2_emul.get
       def qualified(base: UInt, n: UInt): Bool =
         (0 until maxGroupSize).map(m => (m.U >= n) || elig(groupRow(base, m))).reduce(_ && _)
       //@req-spec-srcreuse.b12
@@ -213,7 +227,7 @@ class VecMapTable(
       //@req-spec-srcreuse.a8
       //@req-spec-srcreuse.a9
       hint_w(i)(0) := rq.hintable.get && rq.uses_vs1.get && qualified(rq.lvs1, rq.src1_emul.get)
-      hint_w(i)(1) := rq.hintable.get && rq.uses_vs2.get && qualified(rq.lvs2, rq.src2_emul.get)
+      hint_w(i)(1) := rq.hintable.get && rq.uses_vs2.get && qualified(rq.lvs2, src2_emul_eff)
       //@req-spec-srcreuse.h10
       hint_w(i)(2) := rq.hintable.get && rq.uses_vs3.get && qualified(rq.lvd,  rq.emul)
       //@req-spec-srcreuse.a4
@@ -292,7 +306,9 @@ class VecMapTable(
       for (i <- 0 until numArchRegs) {
         val row = i.U(lvregSz.W)
         val inS1 = row >= lvs1lo && row < hiOf(lvs1lo, rq.src1_emul.get)
-        val inS2 = row >= lvs2lo && row < hiOf(lvs2lo, rq.src2_emul.get)
+        //@req-spec-hxi2.c12
+        val src2_emul_eff = if (usingHxi2) Mux(rq.vs2_single.get, 1.U(emulSz.W), rq.src2_emul.get) else rq.src2_emul.get
+        val inS2 = row >= lvs2lo && row < hiOf(lvs2lo, src2_emul_eff)
         val inS3 = row >= lvdlo  && row < hiOf(lvdlo,  rq.emul)
         //@req-spec-srcreuse.b13
         //@req-spec-srcreuse.h12

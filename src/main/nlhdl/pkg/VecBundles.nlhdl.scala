@@ -54,6 +54,7 @@ from Tenstorrent Inc.
   `tt_cii_caracal_pkg.svh`'s localparams (`CII_TAG_W`, `CII_NUM_SRC_SLOTS`,
   `CII_VL_W`, `CII_MEMBER_W`), because a flat BlackBox port disagreeing by one bit
   shifts a whole payload without a width error — see `src_reuse_hint` below.
+
   <|end_parameters|>
 
   <|begin_ports|>
@@ -617,6 +618,69 @@ from Tenstorrent Inc.
   dispatch the vector fields describe the NEXT cycle's (bubble) uop and two
   ops free the same PRN. With these port names, connecting dec_uops here is
   visibly wrong at the connection site.
+
+  ---- HEAD RECONCILIATION (members present in the committed generated file; a regeneration must keep them) ----
+
+The following declarations exist in the committed generated file and are NOT optional: each is consumed across a seam, and a regeneration that
+drops one breaks every consumer. Field lists are exact; widths are as written, none is a literal.
+
+---- Byte enable of VecElemAccess ----
+`VecElemAccess` fields: `vaddr` `coreMaxAddrBits`; `eew` 2 bits; `byte_en` `((vecELen / 8) max coreDataBytes)` bits; `first`, `last` `Bool`.
+
+---- VecSnoopCandidate, VecSnoopHit, VecLdSearch, VecLcamSearch: the disambiguation seam ----
+//@req-spec-memord.a15
+`VecSnoopCandidate` (two-sided contract of VecLsu plus the LSU delta against VecCrossLsuSnoop and VecStoreForward): `is_store` `Bool`;
+`is_unit_stride` `Bool`; `paddr` `corePAddrBits`; `len` `log2Ceil(maxVecMembers * vecVLen / 8 + 1)`; `eew` 2; `active_mask`
+`maxVecMembers * vecVLen / 8` (BYTE-granular over a whole LMUL=8 group; not the same quantity as `VecRangeEntry.mask`, which counts
+elements); `uop` `MicroOp`; `queue_idx` `resvPtrSz`; `ordinal` `log2Ceil(ssiQueueEntries + 1)`; `q_base` `resvPtrSz`; `members`
+`log2Ceil(maxVecMembers + 1)`; `us_data_base` `log2Ceil(usQueueEntries)`; `data_filled` `Bool`.
+
+//@req-spec-memord.a15
+`VecSnoopHit` is the REDUCED tier-2 hit VecCrossLsuSnoop exports and VecStoreForward consumes; it is stored per snoop-window entry, where
+a whole `MicroOp` would be prohibitive, so it carries the wrapped `stq_idx` directly: `is_store`, `is_unit_stride` `Bool`; `stq_idx`
+`1 + stqAddrSz`; `paddr`; `len`; `eew`; `active_mask`; `queue_idx` `resvPtrSz`; `ordinal`; `us_data_base`; `members`; `data_filled`, widths as in
+VecSnoopCandidate. No `uop`, no `q_base`.
+
+//@req-spec-memord.a19
+`VecLdSearch` is the LCAM-stage load tap, consumed by BOTH VecCrossLsuSnoop and VecStoreForward and declared once so the LSU delta drives
+them from identical values in the same cycle: `paddr` `corePAddrBits`; `byte_mask` `coreDataBytes`; `uop` `MicroOp`; `ldq_idx`
+`1 + ldqAddrSz`; `next_stq_idx` `1 + stqAddrSz`; `is_vec`, `is_unit_stride` `Bool`; `range_base` `corePAddrBits`; `range_len`
+`log2Ceil(maxVecMembers * vecVLen / 8 + 1)`; `can_forward`, `kill_forward` `Bool` (forwarding-side qualifiers); `stq_age_mask` `numStqEntries`
+(the LSU's per-STQ-entry "older than this load" mask).
+
+//@req-spec-memord.a19
+`VecLcamSearch`: `is_store_search`, `is_load_search` `Bool`; `paddr` `corePAddrBits`; `byte_mask` `coreDataBytes`; `is_range` `Bool`;
+`range_lo`, `range_hi` `corePAddrBits - 3` bits each; `uop` `MicroOp`.
+
+`VecMemAccess extends VecElemAccess` with `data` `coreDataBytes * 8`, `uses_tlb`, `uses_dcache`, `uses_lcam` `Bool` and `lcam_range_len`
+`log2Ceil(maxVecMembers * vecVLen / 8 + 1)`.
+
+---- VecQueueId ----
+//@req-spec-lsu.a14
+//@req-spec-lsu.a15
+//@req-spec-agen.a5
+`object VecQueueId` is the enumeration itself: `val ld_SSI_ADDR_Q :: st_SSI_ADDR_Q :: st_SSI_DATA_Q :: ld_US_ADDR_Q :: st_US_ADDR_Q ::
+st_US_DATA_Q :: Nil = Enum(6)`, in that order. `VecReservation.queue` is `UInt(VecQueueId.ld_SSI_ADDR_Q.getWidth.W)`, so the field width follows the
+enumeration.
+
+---- VecBundlesConsts and CiiWbStatus ----
+//@req-spec-cii.a12
+`object VecBundlesConsts { val ciiWbStatusBits: Int = 9 }`: the frozen total width of `wb_status`, pinned as one named constant that a
+reviewer can diff against the SV package.
+//@req-spec-cii.a12
+//@req-spec-cii.a15
+`class CiiWbStatus`: `last` `Bool`; `dst_kind` `UInt((VecBundlesConsts.ciiWbStatusBits - 1 - 1 - FPConstants.FLAGS_SZ).W)` (2 bits, the width
+that remains); `vxsat` `Bool`; `fflags` `FPConstants.FLAGS_SZ`. Field order as listed. `CiiWriteback.wb_status` is a `CiiWbStatus`.
+
+---- VecPipelineIO, reconciled with HEAD ----
+`VecPipelineIO` takes TWO constructor parameters, `(numIntWakeupPorts, numFpWakeupPorts)`; `numIrfWritePorts` is read from the inherited core
+parameters. This supersedes the three-parameter form above, which does not exist in HEAD. Members beyond the interface entry as previously
+written: `dis_vec_uops` `Input(Vec(3, Vec(coreWidth, new MicroOp)))` (the COMPACTED payload paired with `dis_vec_valids`: the dispatcher moves
+uops between lanes, so pairing `dis_vec_valids(q)(w)` with the lane-w renamed uop would enqueue the wrong instruction), and `int_wakeups_alu`
+`Input(Vec(numIntWakeupPorts, Valid(new Wakeup)))` (the same bus with the ALU fast wakeups delayed one cycle; reaches ONLY `iq_v_alu`).
+`debug_read_addr` and `debug_read_data` are `Vec(if (usingRVV && enableVecCosimCheck) coreWidth * maxVecMembers else 0, ...)`, widths
+`vecPregSz` and `vecVLen`. `fp_rf_read_req` is `Output(UInt(fpregSz.W))`, `lsu_vec` is `Flipped(new boom.v4.lsu.VecLsuCoreIO)`, `vec_clr_bsy` is
+`Output(Vec(numVecClrPorts, Valid(UInt(robAddrSz.W))))`, `vec_xcpt` is `Output(Valid(new VecException))`.
   <|end_logic|>
 
 <|end_module|>

@@ -70,8 +70,10 @@ class VecCiiWritebackIO(implicit p: Parameters) extends BoomBundle
   val wb_last  = Output(Bool())
 }
 
-class VecCiiWriteback(implicit p: Parameters) extends BoomModule
+class VecCiiWriteback(val hxiId: Int = 0, val wrPort: Int = 2)(implicit p: Parameters) extends BoomModule //@req-spec-hxi2.h1
 {
+  require(hxiId == 0 || usingHxi2, "VecCiiWriteback: hxiId 1 requires usingHxi2") //@req-spec-hxi2.h1
+  require(wrPort == (if (hxiId == 1) 3 else 2), "VecCiiWriteback: write port is W2 for port 0 and W3 for port 1") //@req-spec-hxi2.h3
   require(usingRVV, "VecCiiWriteback: elaborated only under usingRVV (never rocket's usingVector)")
   require(VecCiiDstKind.NUM_DST_WB == 1,
     s"VecCiiWriteback: NUM_DST_WB (${VecCiiDstKind.NUM_DST_WB}) must be 1 -- W2 is never contended and never arbitrated")
@@ -189,6 +191,19 @@ class VecCiiWriteback(implicit p: Parameters) extends BoomModule
 
   assert(!(io.wb.valid && (is_int || is_fp)) || (status.last && wb_dst_offset === 0.U),
     "VecCiiWriteback: a scalar-destination beat must carry last with wb_dst_offset === 0")
+
+  if (hxiId == 1) {
+    //@req-spec-hxi2.g7
+    //@req-spec-hxi2.h8
+    assert(!io.wb.valid || (status.fflags === 0.U && status.vxsat === 0.U),
+      "VecCiiWriteback: port 1 carries no flags (fflags and vxsat must be zero)")
+    //@req-spec-hxi2.g7
+    assert(!io.wb.valid || is_vec,
+      "VecCiiWriteback: port 1 dst_kind is always vector")
+    //@req-spec-hxi2.h8
+    assert(!int_en && !fp_en,
+      "VecCiiWriteback: port 1 has no scalar-destination path")
+  }
 
   when (io.wb.valid) {
     VecTrace.traceId("VecCiiWriteback", "wb", io.wb_lookup.resp.rob_idx, Seq(

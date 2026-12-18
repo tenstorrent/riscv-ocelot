@@ -124,7 +124,8 @@ class VecPipeline(val numIntWakeupPorts: Int, val numFpWakeupPorts: Int)
   //@req-spec-cii.j1
   //@req-spec-cii.j2
   //@req-spec-cii.j3
-  val cii = Module(new VecCiiHost)
+  //@req-spec-hxi2.e2
+  val cii = Module(new VecCiiHost(hxiId = 0, numSrcLanes = 4, speculativeArg = Some(srcReuse), coprocKind = "vpu"))
   cii.io.rob_flush           := io.rob_flush
   cii.io.rob_flush_kill      := io.rob_flush_kill
   cii.io.brupdate_mispredict := io.brupdate.b2.mispredict
@@ -136,6 +137,19 @@ class VecPipeline(val numIntWakeupPorts: Int, val numFpWakeupPorts: Int)
   cii.io.csr_vstart          := io.csr_vector.vstart
   cii.io.csr_vxrm            := io.csr_vector.vxrm
   cii.io.csr_frm             := io.csr_frm
+
+  //@req-spec-hxi2.e2
+  val cii1 = if (usingHxi2) Some(Module(new VecCiiHost(hxiId = 1, numSrcLanes = 3, speculativeArg = Some(false), coprocKind = "crypto"))) else None
+  cii1.foreach { c =>
+    c.io.rob_flush           := io.rob_flush
+    c.io.rob_flush_kill      := io.rob_flush_kill
+    c.io.brupdate_mispredict := io.brupdate.b2.mispredict
+    c.io.int_wb_snoop        := io.int_wb_snoop
+    //@req-spec-hxi2.d6
+    c.io.csr_vstart          := io.csr_vector.vstart
+    c.io.csr_vxrm            := io.csr_vector.vxrm
+    c.io.csr_frm             := io.csr_frm
+  }
 
   // ===========================================================================
   // ======== PART 1b. The vector LSU (E7) and CII (Phase F), both landed ========
@@ -161,6 +175,8 @@ class VecPipeline(val numIntWakeupPorts: Int, val numFpWakeupPorts: Int)
   vecGroupDoneNetwork(0) := vlsu.io.vec_group_done(0)
   vecGroupDoneNetwork(2) := vlsu.io.vec_group_done(1)
   vecGroupDoneNetwork(1) := cii.io.group_done
+  //@req-spec-hxi2.g1
+  cii1.foreach { c => vecGroupDoneNetwork(3) := c.io.group_done }
 
   // ---- 3. The VL wakeup network's LSU lane (the vleff trim). ----
   val vlWakeupNetwork = Wire(Vec(numVlWakeupPorts, Valid(UInt(vlPregSz.W))))
@@ -169,6 +185,11 @@ class VecPipeline(val numIntWakeupPorts: Int, val numFpWakeupPorts: Int)
 
   // ---- 4. iq_v_alu's dynamic fu_types(0): VecCiiHost. ----
   iq_v_alu.io.fu_types(0) := VecInit(cii.io.fu_types.asBools)
+  //@req-spec-hxi2.d2
+  cii1.foreach { c =>
+    iq_v_alu.io.fu_types(0) := VecInit(Seq.tabulate(FC_SZ)(i =>
+      if (i == FC_ALU) cii.io.fu_types(FC_ALU) else if (i == FC_HXI1) c.io.fu_types(FC_HXI1) else false.B))
+  }
 
   // ---- 5. VecRegFile ("vrf"): R0-R4 and W0/W1 are VecLsu's; R5-R8 and the W_CII
   //         port (index lsuWidth) are VecCiiHost's. ----
@@ -190,12 +211,21 @@ class VecPipeline(val numIntWakeupPorts: Int, val numFpWakeupPorts: Int)
   vlsu.io.vrf_r3_resp.valid := RegNext(vlsu.io.vrf_r3_req.valid)
   vlsu.io.vrf_r3_resp.bits  := vrf.io.read_data(3)
   vlsu.io.vrf_r4_resp       := vrf.io.read_data(4)
-  for (rp <- 5 until vrf.numReadPorts) {
+  for (rp <- 5 until 9) { //@req-spec-hxi2.f10
     val ciiIdx = rp - 5
     vrf.io.read(rp).valid        := true.B
     vrf.io.read(rp).bits.addr    := cii.io.vrf_read_addr(ciiIdx)
     vrf.io.read(rp).bits.rob_idx := DontCare
     cii.io.vrf_read_data(ciiIdx) := vrf.io.read_data(rp)
+  }
+  cii1.foreach { c =>
+    for (k <- 0 until 3) {
+      //@req-spec-hxi2.f9
+      vrf.io.read(9 + k).valid        := true.B
+      vrf.io.read(9 + k).bits.addr    := c.io.vrf_read_addr(k)
+      vrf.io.read(9 + k).bits.rob_idx := DontCare
+      c.io.vrf_read_data(k)           := vrf.io.read_data(9 + k)
+    }
   }
 
   def vrfWrite(port: Int, w: Valid[VecLsuVrfWrite]): Unit = {
@@ -212,6 +242,14 @@ class VecPipeline(val numIntWakeupPorts: Int, val numFpWakeupPorts: Int)
   vrf.io.write(lsuWidth).bits.data    := cii.io.vrf_write.bits.data
   vrf.io.write(lsuWidth).bits.mask    := cii.io.vrf_write.bits.mask
   vrf.io.write(lsuWidth).bits.rob_idx := DontCare
+  //@req-spec-hxi2.f10
+  cii1.foreach { c =>
+    vrf.io.write(lsuWidth + 1).valid        := c.io.vrf_write.valid
+    vrf.io.write(lsuWidth + 1).bits.addr    := c.io.vrf_write.bits.addr
+    vrf.io.write(lsuWidth + 1).bits.data    := c.io.vrf_write.bits.data
+    vrf.io.write(lsuWidth + 1).bits.mask    := c.io.vrf_write.bits.mask
+    vrf.io.write(lsuWidth + 1).bits.rob_idx := DontCare
+  }
 
   // ---- 6. VlRegFile ("vlrf"): VecLsu's execute reads and the vleff write. ----
   for (i <- 0 until 2) {
@@ -221,6 +259,13 @@ class VecPipeline(val numIntWakeupPorts: Int, val numFpWakeupPorts: Int)
   for (i <- 2 until vlrf.numExeReadPorts) {
     vlrf.io.r_exe(i).addr := cii.io.vl_read_addr
     cii.io.vl_read_data   := vlrf.io.r_exe(i).data
+  }
+  //@req-spec-hxi2.d6
+  cii1.foreach { c =>
+    for (i <- 2 until vlrf.numExeReadPorts) {
+      vlrf.io.r_exe(i).addr := Mux(iq_v_alu.io.iss_uops(0).bits.hxi_id.get, c.io.vl_read_addr, cii.io.vl_read_addr)
+      c.io.vl_read_data     := vlrf.io.r_exe(i).data
+    }
   }
   vlrf.io.w_lsu(0).valid     := vlsu.io.vl_wb.valid
   vlrf.io.w_lsu(0).bits.addr := vlsu.io.vl_wb.bits.pvl
@@ -237,6 +282,15 @@ class VecPipeline(val numIntWakeupPorts: Int, val numFpWakeupPorts: Int)
   }
   io.int_rf_read_req(4) <> cii.io.int_scalar_read_req
   cii.io.int_scalar_read_rsp := io.int_rf_read_rsp(4)
+  //@req-spec-hxi2.d6
+  cii1.foreach { c =>
+    io.int_rf_read_req(4).valid := cii.io.int_scalar_read_req.valid || c.io.int_scalar_read_req.valid
+    io.int_rf_read_req(4).bits  := Mux(c.io.int_scalar_read_req.valid, c.io.int_scalar_read_req.bits, cii.io.int_scalar_read_req.bits)
+    c.io.int_scalar_read_req.ready := io.int_rf_read_req(4).ready
+    c.io.int_scalar_read_rsp       := io.int_rf_read_rsp(4)
+    c.io.fp_scalar_read_req.ready  := true.B
+    c.io.fp_scalar_read_rsp        := io.fp_rf_read_rsp
+  }
   vlsu.io.int_wb_snoop := io.int_wb_snoop
 
   // ---- 7b. The host LSU tap. VecLsu owns its contents. ----
@@ -248,19 +302,29 @@ class VecPipeline(val numIntWakeupPorts: Int, val numFpWakeupPorts: Int)
   cii.io.fp_scalar_read_rsp        := io.fp_rf_read_rsp
 
   // ---- 9. Scalar-dest writeback: VecCiiHost. ----
-  io.int_wb := cii.io.int_wb
-  io.fp_wb  := cii.io.fp_wb
+  io.int_wb := cii.io.int_wb.get
+  io.fp_wb  := cii.io.fp_wb.get
 
   // ---- 10. Completion group-done -> ROB: lanes 0/2 from vecGroupDoneNetwork; lane 1 VecCiiHost. ----
   io.vec_clr_bsy(1).valid := cii.io.clr_rob.valid || vecGroupDoneNetwork(1).valid
   io.vec_clr_bsy(1).bits  := Mux(cii.io.clr_rob.valid, cii.io.clr_rob.bits, vecGroupDoneNetwork(1).bits.rob_idx)
   assert(!vecGroupDoneNetwork(1).valid || (cii.io.clr_rob.valid && cii.io.clr_rob.bits === vecGroupDoneNetwork(1).bits.rob_idx),
     "VecPipeline: cii.group_done fired with no matching cii.clr_rob in the same cycle")
+  //@req-spec-hxi2.g3
+  //@req-spec-hxi2.g4
+  cii1.foreach { c =>
+    io.vec_clr_bsy(3).valid := c.io.clr_rob.valid || vecGroupDoneNetwork(3).valid
+    io.vec_clr_bsy(3).bits  := Mux(c.io.clr_rob.valid, c.io.clr_rob.bits, vecGroupDoneNetwork(3).bits.rob_idx)
+    assert(!vecGroupDoneNetwork(3).valid || (c.io.clr_rob.valid && c.io.clr_rob.bits === vecGroupDoneNetwork(3).bits.rob_idx),
+      "VecPipeline: cii1.group_done fired with no matching cii1.clr_rob in the same cycle")
+  }
 
   // ---- 11. vec_rob_flags: lane 1 VecCiiHost, lanes 0/2 never produced by design. ----
   io.vec_rob_flags(0) := vlsu.io.vec_rob_flags(0)
   io.vec_rob_flags(2) := vlsu.io.vec_rob_flags(1)
-  io.vec_rob_flags(1) := cii.io.rob_flags
+  io.vec_rob_flags(1) := cii.io.rob_flags.get
+  //@req-spec-hxi2.g4
+  if (usingHxi2) { io.vec_rob_flags(3) := 0.U.asTypeOf(Valid(new VecRobFlags)) }
 
   // ---- 12. vec_clr_unsafe / vec_xcpt: VecLsu (E7). ----
   io.vec_clr_unsafe := vlsu.io.vec_clr_unsafe
@@ -370,6 +434,12 @@ class VecPipeline(val numIntWakeupPorts: Int, val numFpWakeupPorts: Int)
   vlsu.io.iss_st := iq_v_store.io.iss_uops(0)
   cii.io.iss     := iq_v_alu.io.iss_uops(0)
   cii.io.iss_presquash_valid := iq_v_alu.io.iss_uops_presquash_valid(0)
+  //@req-spec-hxi2.d5
+  cii1.foreach { c =>
+    c.io.iss := iq_v_alu.io.iss_uops(0)
+    c.io.iss_presquash_valid := iq_v_alu.io.iss_uops_presquash_valid(0) && iq_v_alu.io.iss_uops(0).bits.hxi_id.get
+    cii.io.iss_presquash_valid := iq_v_alu.io.iss_uops_presquash_valid(0) && !iq_v_alu.io.iss_uops(0).bits.hxi_id.get
+  }
 
   //@req-spec-core.i4
   //@req-spec-core.i5

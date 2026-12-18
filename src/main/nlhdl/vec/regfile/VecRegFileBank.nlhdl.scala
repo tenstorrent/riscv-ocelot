@@ -308,6 +308,21 @@ from Tenstorrent Inc.
   VecTrace spec now forbids hand-rolled emission outright. `traceEnabled`
   remains public only for gating a caller's own NON-emitting debug logic.
   Corrected 2026-08-10; the generated RTL was fixed in the same pass.
+
+  ---- HXI2 DELTA (dual-HXI, docs_caracal/src/hxi2.rst; elaborated only when `usingHxi2`) ----
+
+`numReadPorts` and `numWritePorts` are constructor parameters of the bank, bound to the parent's
+`9 + 3 * (numHxi - 1)` and `1 + lsuWidth + (numHxi - 1)`. The bank has no literal 9 or 3 and no
+`require` tying the read-port count to 9. The additional read ports and the extra write port
+are ordinary entries of the same width slices; nothing about banking, sizing or the one-cycle read
+changes. At `numHxi = 1` the counts are today's.
+
+  ---- HEAD RECONCILIATION (members present in the committed generated file; a regeneration must keep them) ----
+
+`class VecRegFileBankWritePort(bankWidth, bankBytes)` is the write payload: `addr` (`vecPregSz`), `data` (`bankWidth`), `mask` (`bankBytes`).
+The IO bundle takes `(bankWidth, bankBytes, numReadPorts, numWritePorts, numDebugReadPorts)`; `write_ports` is `Vec(numWritePorts,
+Flipped(Valid(new VecRegFileBankWritePort(...))))` and the debug ports are `Vec(numDebugReadPorts, Input/Output(...))`, each a plain mux
+off the register array.
   <|end_logic|>
 
 <|end_module|>

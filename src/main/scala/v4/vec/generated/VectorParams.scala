@@ -82,10 +82,6 @@ case class VectorParams(
 
   // ---- Port counts named by requirements but previously declared nowhere ----
 
-  numVecWbPorts: Int = 3,
-
-  numVecClrPorts: Int = 3,
-
   // Commit-time architectural VRF read for the Whisper cosim vector compare.
   // Costs coreWidth*maxMembers read muxes and is simulation-only: a physical build
   // sets this false. Defaults TRUE because an unchecked vector register file let a
@@ -98,7 +94,16 @@ case class VectorParams(
 
   srcReusePreReady: Boolean = false,
 
-  srcReuseFwd: Boolean = false
+  srcReuseFwd: Boolean = false,
+
+  //@req-spec-hxi2.a1
+  numHxi: Int = 1,
+
+  //@req-spec-hxi2.a2
+  hxi1Kind: String = "crypto",
+
+  //@req-spec-hxi2.a14
+  hxi1Zvkb: Boolean = false
 )
 {
   // ---- Elaboration-time requires that depend only on this class's own fields ----
@@ -128,6 +133,19 @@ case class VectorParams(
   require((2 * ssiQueueEntries) % (2 * usQueueEntries) == 0,
     s"2*ssiQueueEntries (${2 * ssiQueueEntries}) must be a multiple of 2*usQueueEntries " +
     s"(${2 * usQueueEntries})")
+
+  //@req-spec-hxi2.a6
+  require(numHxi == 1 || numHxi == 2, s"numHxi ($numHxi) must be 1 or 2")
+  require(hxi1Kind == "crypto", s"""hxi1Kind ("$hxi1Kind") must be "crypto"""")
+
+  //@req-spec-hxi2.a6
+  lazy val usingHxi2: Boolean = numHxi == 2
+
+  //@req-spec-hxi2.a3
+  //@req-spec-hxi2.a5
+  lazy val numVecWbPorts: Int = 3 + (numHxi - 1)
+  //@req-spec-hxi2.a11
+  lazy val numVecClrPorts: Int = 3 + (numHxi - 1)
 }
 trait HasVectorParams
 {

@@ -1,0 +1,46 @@
+--- a/operand_collector.sv
++++ b/operand_collector.sv
+@@ -502,17 +502,17 @@
+ 
+   ap_arg_vld_hold: assert property (
+     @(posedge clk_i) disable iff (!rst_ni)
+-      arg_buff_valid_q |-> ##1 $stable(arg_buff_valid_q) until $rose(crypto_args_ready_i)) else
++      (arg_buff_valid_q && !crypto_args_ready_i) |=> ($stable(arg_buff_valid_q) until_with crypto_args_ready_i)) else
+       $fatal(1, "Operand Collector: arg_vld changed before arg_rdy set");
+ 
+   ap_arg_stable: assert property (
+     @(posedge clk_i) disable iff (!rst_ni)
+-      arg_buff_valid_q |-> ##1 $stable(args_q) until $rose(crypto_args_ready_i)) else
++      (arg_buff_valid_q && !crypto_args_ready_i) |=> ($stable(args_q) until_with crypto_args_ready_i)) else
+       $fatal(1, "Operand Collector: operands args changed before arg_rdy set");
+ 
+   ap_scalar_stable: assert property (
+     @(posedge clk_i) disable iff (!rst_ni)
+-      arg_buff_valid_q |-> ##1 $stable(scalar_q) until $rose(crypto_args_ready_i)) else
++      (arg_buff_valid_q && !crypto_args_ready_i) |=> ($stable(scalar_q) until_with crypto_args_ready_i)) else
+       $fatal(1, "Operand Collector: scalar args changed before arg_rdy set");
+ 
+ `endif
+--- a/execution_units.sv
++++ b/execution_units.sv
+@@ -405,17 +405,17 @@
+ 
+   ap_res_vld_hold: assert property (
+     @(posedge clk_i) disable iff (!rst_ni)
+-    result_valid_q |-> ##1 $stable(result_valid_q) until $rose(wb_ready_i)) else
++    (result_valid_q && !wb_ready_i) |=> ($stable(result_valid_q) until_with wb_ready_i)) else
+       $fatal(1, "Execution Unit: result_valid changed before wb_ready set");
+ 
+   ap_res_stable: assert property (
+     @(posedge clk_i) disable iff (!rst_ni)
+-      result_valid_q |-> ##1 $stable(crypto_result_q) until $rose(wb_ready_i)) else
++      (result_valid_q && !wb_ready_i) |=> ($stable(crypto_result_q) until_with wb_ready_i)) else
+       $fatal(1, "Execution Unit: Crypto Result changed before wb_ready set");
+ 
+   ap_req_stable: assert property (
+     @(posedge clk_i) disable iff (!rst_ni)
+-      result_valid_q |-> ##1 $stable(pe_crypto_req_q) until $rose(wb_ready_i)) else
++      (result_valid_q && !wb_ready_i) |=> ($stable(pe_crypto_req_q) until_with wb_ready_i)) else
+       $fatal(1, "Execution Unit: pe_crypto_req changed before wb_ready set");
+ 
+ `endif

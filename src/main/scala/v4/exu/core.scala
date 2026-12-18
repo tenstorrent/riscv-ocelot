@@ -1491,6 +1491,7 @@ class BoomCore(roccCSRs: Seq[Seq[CustomCSR]])(implicit p: Parameters) extends Bo
 
     // PART 6: completion into the ROB, lane-preserving (never an arbiter/
     // OR-reduction/Mux1H -- a lost clear/CSR-flag is unrecoverable).
+    //@req-spec-hxi2.a18
     rob.io.vec_clr_bsy.get    := v.io.vec_clr_bsy
     rob.io.vec_clr_unsafe.get := v.io.vec_clr_unsafe
     rob.io.vec_rob_flags.get  := v.io.vec_rob_flags

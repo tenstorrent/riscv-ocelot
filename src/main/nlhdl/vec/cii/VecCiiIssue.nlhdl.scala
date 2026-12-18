@@ -97,6 +97,13 @@ from Tenstorrent Inc.
   Deliberately absent — any queue, any FSM, any instruction-scoped state beyond
   the single stage below, and any `busy`/`fu_ready` output other than the
   credit-metered `fu_types` (plan §5 rule 6).
+
+  ---- HXI2 DELTA (`usingHxi2` only) ----
+
+//@req-spec-hxi2.a19
+`hxiId : Int` (default 0) and `fuBit : Int` (default `FC_ALU`). Port 0 binds 0 and `FC_ALU`; port 1 binds 1 and
+`FC_HXI1`. Every term that depends on them is a Scala `Boolean` condition on `hxiId`, so port 0's generated text
+is unchanged at `numHxi = 1`.
   <|end_parameters|>
 
   <|begin_ports|>
@@ -194,6 +201,12 @@ from Tenstorrent Inc.
 
   Nothing here is a `Decoupled` and there is no `busy` output. The design's only
   back-pressure flows the other way, through `fu_types`.
+
+  ---- HXI2 DELTA (`usingHxi2` only) ----
+
+`iss` is the grant of `iq_v_alu`, fanned to both hosts. This node accepts it only when
+`io.iss.bits.hxi_id === hxiId.B` (for port 0 at `usingHxi2`: `!hxi_id`; at `numHxi = 1` the field does not exist
+and the term is absent). `fu_types` is a `UInt(FC_SZ.W)` with ONLY bit `fuBit` possibly set.
   <|end_ports|>
 
   <|begin_logic|>
@@ -535,6 +548,41 @@ from Tenstorrent Inc.
   depth or VPU latency limits throughput. Assert also that a granted uop has
   `is_vec` set and `iq_type` naming `IQ_V_ALU`. Every assertion here is
   synthesizable; the module contains no simulation-only construct.
+
+  ---- HXI2 DELTA (dual-HXI, docs_caracal/src/hxi2.rst; elaborated only when `usingHxi2`) ----
+
+//@req-spec-hxi2.a19
+Grant acceptance, tag allocation, the credit decrement and the Issue-channel valid are all qualified by the
+`hxi_id` match, so a grant bound for the other port neither allocates a tag nor consumes a credit here. Exactly
+one of the two hosts accepts any grant.
+
+//@req-spec-hxi2.d3
+The `advertise` gate is registered and exact to the beat: bit `fuBit` of `fu_types` is set only when this
+port has both an issue credit and a free tag, computed from next state.
+
+//@req-spec-hxi2.d4
+Port 0 advertises only `FC_ALU`; port 1 advertises only `FC_HXI1`. Neither ever advertises the other's bit.
+
+//@req-spec-hxi2.e5
+Each port's issue credit counter resets to the full complement `ciiIssueCredits` = 16.
+
+//@req-spec-hxi2.e6
+A port's advertisement never exceeds that port's own credit and free-tag state; nothing is shared.
+
+//@req-spec-hxi2.d13
+On port 1 the packet's `src_reuse_hint` is driven to 0.
+
+//@req-spec-hxi2.c4
+The host does not check `vl` or `vstart` for port 1: the issue packet carries `vl` read at `pvl_src` and `vstart`
+from the CSR unmodified, whether or not they are multiples of the element-group size.
+
+//@req-spec-hxi2.h6
+The Issue channel is credit-metered, so a coprocessor that pops it slowly back-pressures the host through the
+credit; the coprocessor must pop only when it can accept the instruction and must never drop one.
+
+The scalar INT/FP read request, the `pvl` read request and the CSR reads this node exports are the SHARED
+request path: VecPipeline muxes the two hosts' requests (one grant per cycle gives one requester) and
+broadcasts the response; this node consumes the response only through its own registered stage valid.
   <|end_logic|>
 
 <|end_module|>

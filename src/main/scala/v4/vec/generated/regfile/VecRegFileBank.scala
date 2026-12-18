@@ -67,7 +67,8 @@ class VecRegFileBank(
   require(bankId >= 0 && bankId < numBanks,
     s"VecRegFileBank: bankId ($bankId) out of range [0, $numBanks)")
 
-  require(numWritePorts >= 2 && numWritePorts <= 3,
+  //@req-spec-hxi2.f4
+  require(numWritePorts >= 2 && numWritePorts <= 3 + (numHxi - 1),
     s"VecRegFileBank (bankId=$bankId): numWritePorts ($numWritePorts) must be in [2, 3]")
 
   //@req-spec-vrf.f11

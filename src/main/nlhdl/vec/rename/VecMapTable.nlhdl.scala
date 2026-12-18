@@ -104,6 +104,10 @@ from Tenstorrent Inc.
   snapshot-write style are BOOM's existing `maxBrCount` and
   `enableSuperscalarSnapshots`, not new parameters — this table must snapshot on
   exactly the events the scalar table does.
+
+  ---- HXI2 DELTA (`usingHxi2` only) ----
+
+`usingHxi2` — Scala `Boolean`. Everything below exists only when it is true.
   <|end_parameters|>
 
   <|begin_ports|>
@@ -178,6 +182,12 @@ from Tenstorrent Inc.
 
   `vec_trace_en` is NOT a port: tracing reads the `vecTrace` plusarg through the
   shared VecTrace package.
+
+  ---- HXI2 DELTA (`usingHxi2` only) ----
+
+//@req-spec-hxi2.c6
+`map_reqs(w)` gains `vs2_single : Bool`, from the uOP's `v_vs2_single`, elaborated only when
+`usingHxi2`.
   <|end_ports|>
 
   <|begin_logic|>
@@ -530,6 +540,33 @@ from Tenstorrent Inc.
   `used` (the last two the packed state the lane sees before its own update);
   "reuse_snap" per branch-snapshot write with `tag`, `cop`, `used`; "reuse_restore"
   with `kind` (0 mispredict restore, 1 rollback clear, 2 `cop_clear`) and `tag`.
+
+  ---- HXI2 DELTA (dual-HXI, docs_caracal/src/hxi2.rst; elaborated only when `usingHxi2`) ----
+
+//@req-spec-hxi2.c7
+When `vs2_single` is set the `vs2` group read returns exactly ONE member: row `lvs2`, with `src2`
+member count 1. No alignment is assumed for `lvs2`, so the read must not use the aligned-chunk
+form for this request (`emul` is 1 for it, and the aligned chunk of size 1 is the row itself); a
+`vs2` near v31 therefore never reads past row 31.
+
+//@req-spec-hxi2.c12
+On the source-reuse path the request's `src2_emul` is forced to 1 whenever `vs2_single` is set,
+overriding the value VecRenameSpace derived from the instruction bits.
+
+//@req-spec-hxi2.c9
+Every other source of every port-1 op, and `vs1`, `vs3`, `stale_pvdest` and the destination
+group, use `emul` exactly as for port 0. `vs2_single` changes nothing for any other source.
+
+//@req-spec-hxi2.c11
+`vs2_single` is never set for a port-0 uOP, so existing behaviour for widening and narrowing
+ops is unchanged. Without `usingHxi2` the field and these terms do not exist.
+
+  ---- HEAD RECONCILIATION (members present in the committed generated file; a regeneration must keep them) ----
+
+Under `reuse` only, `hint_w(i)(0..2)` are the three per-lane hint wires (`vs1`, `vs2`, `vs3`): `hint_w(i)(0) = hintable && uses_vs1 &&
+qualified(lvs1, src1_emul)`, `hint_w(i)(1) = ... lvs2, src2_emul`, `hint_w(i)(2) = ... lvd, emul`. `map_resps(i).src_reuse_hint` is
+`Cat(0, hint_w(i)(2), hint_w(i)(1), hint_w(i)(0))`, and the claim of a row is `claim && ((hint_w(k)(0) && inS1) || (hint_w(k)(1) && inS2)
+|| (hint_w(k)(2) && inS3))`.
   <|end_logic|>
 
 <|end_module|>

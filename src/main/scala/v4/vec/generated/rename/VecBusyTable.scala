@@ -98,6 +98,9 @@ class VecBusyTableIO(
   // group, and the machine idled until the free list starved 115k cycles later.
   val unbusy_reqs = Input(Vec(plWidth, Bool()))
 
+  //@req-spec-hxi2.c14
+  val vs2_single = if (usingHxi2 && vectorInstance) Some(Input(Vec(plWidth, Bool()))) else None
+
   //@req-spec-rename.g21
   val busy_resps = Output(Vec(plWidth, new VecBusyResp(vectorInstance)))
 
@@ -297,7 +300,10 @@ class VecBusyTable(
         (0 until maxGroupSize).map(j => busyView(vec(j)) && (j.U < emul))
 
       val pvs1Bits  = memberBits(uop.pvs1.get)
-      val pvs2Bits  = memberBits(uop.pvs2.get)
+      //@req-spec-hxi2.c14
+      val pvs2Bits  = if (usingHxi2) {
+        memberBits(uop.pvs2.get).zipWithIndex.map { case (bit, j) => if (j == 0) bit else bit && !io.vs2_single.get(i) }
+      } else memberBits(uop.pvs2.get)
       val pvs3Bits  = memberBits(uop.pvs3.get)
       //@req-spec-core.h3
       //@req-spec-rename.e7

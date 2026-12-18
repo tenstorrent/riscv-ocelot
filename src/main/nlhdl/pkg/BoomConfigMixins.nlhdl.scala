@@ -159,6 +159,15 @@ from Tenstorrent Inc.
   keep their `fetchWidth`, `decodeWidth`, `numRobEntries`, `issueParams`,
   physical register counts, LDQ/STQ sizes, `maxBrCount`, FTQ, `nPerfCounters`,
   `fpu`, and their `DCacheParams`/`ICacheParams` exactly as they are.
+
+  ---- HXI2 DELTA (dual-HXI, docs_caracal/src/hxi2.rst; elaborated only when `usingHxi2`) ----
+
+//@req-spec-hxi2.j3
+Add a config fragment `WithHxi2` that sets `vector = vector.map(_.copy(numHxi = 2))`.
+It adds NO `IssueParams` entry: port 1 shares `IQ_V_ALU`. It requires that a vector
+config is already applied. Add two configs in `BoomConfigs.scala` built from existing
+ones plus the fragment: `MegaBoomV4VectorWideHxi2Config` and a Medium smoke config
+`MediumBoomV4VectorHxi2Config`. A config can additionally set `hxi1Zvkb`.
   <|end_logic|>
 
 <|end_module|>
@@ -227,4 +236,7 @@ BoomConfigs.scala, which composes these fragments into the named configs.
          vecIssueGrantWidth = 2; and fragments for the `enableVectorArith` and
          `vecScalarSnoopEnable` sub-flags.
     No existing fragment, class name or parameter is changed, widened or removed.
+
+  HXI2 addition, in scope: the new fragment `WithHxi2` and the two configs above.
+  Must not regress: every existing fragment and config.
 <|end_edit_scope|>

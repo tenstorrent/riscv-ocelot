@@ -112,6 +112,20 @@ families:
       - docs_caracal/src/execution.rst
       - docs_caracal/src/midcore.rst
 
+  hxi2:
+    description: >
+      Dual-HXI: the second coprocessor port (crypto) - numHxi, steering and decode, the dedicated
+      in-order issue queue, per-port host, VRF ports, completion, and the numHxi=1 identity.
+    sources:
+      - docs_caracal/src/hxi2.rst
+
+  crypto_hxi:
+    description: >
+      The Marian vector-crypto coprocessor wrapper behind TT-CII (HXI port 1): decode, operand pull,
+      lane slicing, unit push, writeback merge, credits, kill behaviour and the Zvkb milestone.
+    sources:
+      - docs_caracal/src/crypto-hxi.rst
+
   lsu:
     description: >
       The vector path through the unified LSU: element and store-data queues, the load

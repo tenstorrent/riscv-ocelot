@@ -116,6 +116,20 @@ from Tenstorrent Inc.
 
   No functional-unit code is added here. `FC_AGEN` and `FC_DGEN` already exist
   and the vector paths reuse them; `FC_SZ` stays 10.
+
+  ---- HXI2 DELTA (dual-HXI, docs_caracal/src/hxi2.rst; elaborated only when `usingHxi2`) ----
+
+//@req-spec-hxi2.a4
+Add `val FC_HXI1 = FC_FDV` to the functional-unit block, an ALIAS of the existing
+code 7 and not a new code. It is the `fu_code` bit that marks a port-1 (crypto HXI)
+uOP in `IQ_V_ALU`, so that `fu_code_match` against `fu_types` selects the port.
+
+//@req-spec-hxi2.a3
+`FC_SZ` stays 10 and `IQ_SZ` stays 7. The alias is safe because no vector uOP ever
+sets `FC_FDV` (it is a scalar FP divide/sqrt code consumed only by the scalar FP
+decode and execution unit) and because the only driver of `iq_v_alu.fu_types` is
+the CII host, which never advertises bit 7 on port 0. Nothing in this trait becomes
+conditional on configuration: the alias is a literal, identical at every `numHxi`.
   <|end_logic|>
 
 <|end_module|>
@@ -167,4 +181,10 @@ BoomConfigMixins and BoomCore. The `IQ_SZ` change reaches every one of them.
     WIDENED:  RT_FIX, RT_FLT, RT_X, RT_ZERO : UInt(2.W) -> UInt(3.W)
     CHANGED:  IQ_SZ : 4 -> 7
     Nothing else.
+
+  HXI2 addition, in scope:
+    - The "Functional unit select" block: append `val FC_HXI1 = FC_FDV` after
+      `FC_F2I`. No value changes and `FC_SZ` stays 10.
+  Must not regress: every existing `FC_*` code and `FC_SZ`; `IQ_SZ` = 7.
+  Interface delta: NEW `FC_HXI1` (alias of `FC_FDV`). Nothing else.
 <|end_edit_scope|>

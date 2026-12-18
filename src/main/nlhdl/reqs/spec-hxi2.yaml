@@ -1,0 +1,1806 @@
+family: hxi2
+description: >
+  Dual-HXI: the second coprocessor port (crypto) on the shared IQ_V_ALU - numHxi, steering and decode,
+  per-port host, VRF ports, completion, and the numHxi=1 identity.
+spec_sources:
+  - docs_caracal/src/hxi2.rst
+
+groups:
+  a: parameters, derived counts and the numHxi=1 identity
+  b: steering and decode
+  c: vl/vstart alignment and per-source EMUL
+  d: port steering in the shared issue queue
+  e: per-port host, tags, credits, kill
+  f: VRF ports and operand delivery
+  g: completion, group-done, ROB clear, flags
+  h: the port-1 coprocessor contract
+  i: ordering and liveness
+  j: node-change and regeneration
+
+reqs:
+
+  - id: spec-hxi2.a1
+    kind: structure
+    statement: >
+      VectorParams must declare numHxi, an Int of 1 or 2 with default 1.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-params
+      heading: "Configuration and parameters"
+      quote: >
+        ``numHxi`` is an ``Int`` that must be 1 or 2, default 1.
+    notes: >
+      Owner node: VectorParams.
+
+  - id: spec-hxi2.a2
+    kind: structure
+    statement: >
+      VectorParams must declare hxi1Kind, a String whose only legal value is "crypto".
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-params
+      heading: "Configuration and parameters"
+      quote: >
+        ``hxi1Kind`` is a ``String``
+    notes: >
+      Owner node: VectorParams.
+
+  - id: spec-hxi2.a3
+    kind: function
+    statement: >
+      IQ_SZ and FC_SZ must not change.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-params
+      heading: "Configuration and parameters"
+      quote: >
+        No ungated constant changes.
+    notes: >
+      Owner node: VectorParams.
+
+  - id: spec-hxi2.a4
+    kind: structure
+    statement: >
+      FC_HXI1 must be an alias of FC_FDV.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-identity
+      heading: "The ``numHxi = 1`` identity argument"
+      quote: >
+        ``FC_HXI1`` is an alias of the existing ``FC_FDV`` (7)
+    notes: >
+      Owner node: ScalarOpConstants.
+
+  - id: spec-hxi2.a5
+    kind: structure
+    statement: >
+      numVecWbPorts and numVecClrPorts must each be derived as 3 + (numHxi - 1) and no longer be case-class fields.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-params
+      heading: "Configuration and parameters"
+      quote: >
+        ``numVecWbPorts`` and ``numVecClrPorts`` are each ``3 + (numHxi - 1)``
+    notes: >
+      Owner node: VectorParams.
+
+  - id: spec-hxi2.a6
+    kind: function
+    statement: >
+      Elaboration must fail unless numHxi is 1 or 2 and, when usingHxi2, usingRVV holds.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-params
+      heading: "Configuration and parameters"
+      quote: >
+        Elaboration requires ``numHxi`` to be 1 or 2
+    notes: >
+      Owner node: VectorParams.
+
+  - id: spec-hxi2.a7
+    kind: function
+    statement: >
+      The iq_v_alu grant width must remain exactly 1.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-params
+      heading: "Configuration and parameters"
+      quote: >
+        must remain exactly 1 (one grant per cycle serves both ports)
+    notes: >
+      Owner node: VecIssueUnit.
+
+  - id: spec-hxi2.a8
+    kind: function
+    statement: >
+      At numHxi = 1 every new structure must be absent, not tied off.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-identity
+      heading: "The ``numHxi = 1`` identity argument"
+      quote: >
+        With ``numHxi = 1`` it is absent, not tied off.
+    notes: >
+      Owner node: VecPipeline.
+
+  - id: spec-hxi2.a9
+    kind: function
+    statement: >
+      With numHxi = 1 the elaborated design must be netlist-identical to the pre-feature design under the gate (f) normalizations.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-identity
+      heading: "The ``numHxi = 1`` identity argument"
+      quote: >
+        With ``numHxi = 1`` the elaborated design must be netlist-identical to the pre-feature design
+    notes: >
+      Owner node: VecPipeline.
+
+  - id: spec-hxi2.a11
+    kind: structure
+    statement: >
+      Derived counts must evaluate to 3, 3, 9 and 1 + lsuWidth at numHxi = 1.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-identity
+      heading: "The ``numHxi = 1`` identity argument"
+      quote: >
+        evaluate to 3, 3, 9 and ``1 + lsuWidth``
+    notes: >
+      Owner node: VectorParams.
+
+  - id: spec-hxi2.a13
+    kind: function
+    statement: >
+      At numHxi = 1 opcode 0x77 must remain illegal.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-identity
+      heading: "The ``numHxi = 1`` identity argument"
+      quote: >
+        With ``numHxi = 1`` the opcode 0x77 stays illegal
+    notes: >
+      Owner node: VecDecode.
+
+  - id: spec-hxi2.a14
+    kind: structure
+    statement: >
+      VectorParams must declare hxi1Zvkb, a Boolean defaulting to false, that enables the Zvkb subset on port 1.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-params
+      heading: "Configuration and parameters"
+      quote: >
+        ``hxi1Zvkb`` is a ``Boolean``, default false
+    notes: >
+      Owner node: VectorParams.
+
+  - id: spec-hxi2.a15
+    kind: structure
+    statement: >
+      BoomCoreParams must re-export the derived counts and hxi1Zvkb.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-nodes
+      heading: "Node-change list and regeneration order"
+      quote: >
+        Re-export the derived values and ``hxi1Zvkb``.
+    notes: >
+      Owner node: BoomCoreParams.
+
+  - id: spec-hxi2.a16
+    kind: structure
+    statement: >
+      hierarchy.yaml and the requirement lists must be regenerated first, before any node generation.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-nodes
+      heading: "Node-change list and regeneration order"
+      quote: >
+        ``hierarchy.yaml`` is first so that every later generation can resolve its node.
+    notes: >
+      Owner node: hierarchy.yaml.
+
+  - id: spec-hxi2.a17
+    kind: interface
+    statement: >
+      VecCiiHostIO must take a Src-Request lane count parameter.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-nodes
+      heading: "Node-change list and regeneration order"
+      quote: >
+        ``VecCiiHostIO`` takes a Src-Request lane count parameter
+    notes: >
+      Owner node: VecCiiHost.
+
+  - id: spec-hxi2.a18
+    kind: function
+    statement: >
+      BoomCore must change only the Rob lane count.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-nodes
+      heading: "Node-change list and regeneration order"
+      quote: >
+        ``Rob`` lane count only
+    notes: >
+      Owner node: BoomCore.
+
+  - id: spec-hxi2.a19
+    kind: function
+    statement: >
+      The hxi_id == k acceptance and credit-decrement terms must be Scala-Boolean gated so port 0 text is unchanged at numHxi = 1.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-identity
+      heading: "The ``numHxi = 1`` identity argument"
+      quote: >
+        as a Scala ``Boolean`` condition, so port 0's generated text is unchanged at ``numHxi = 1``
+    notes: >
+      Owner node: VecCiiIssue.
+
+  - id: spec-hxi2.a20
+    kind: function
+    statement: >
+      The lane-count check must be 4 for port 0 and 3 for port 1, with port 0 keeping the constant 4.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-identity
+      heading: "The ``numHxi = 1`` identity argument"
+      quote: >
+        becomes "4 for port 0, 3 for port 1"
+    notes: >
+      Owner node: VecCiiOperandServer.
+
+  - id: spec-hxi2.b1
+    kind: structure
+    statement: >
+      A decode lane VCryptoDecode must exist, elaborated only when usingHxi2.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-steer
+      heading: "Steering and decode"
+      quote: >
+        A new decode lane ``VCryptoDecode``
+    notes: >
+      Owner node: VCryptoDecode.
+
+  - id: spec-hxi2.b2
+    kind: function
+    statement: >
+      VCryptoDecode must recognize opcode 0x77 with funct3 010 as a port-1 instruction.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-steer
+      heading: "Steering and decode"
+      quote: >
+        ``inst[6:0] == 0x77`` and ``inst[14:12] == 3'b010``
+    notes: >
+      Owner node: VCryptoDecode.
+
+  - id: spec-hxi2.b3
+    kind: function
+    statement: >
+      VCryptoDecode must recognize the Zvkb vandn, vrol, vror, vbrev8 and vrev8 OP-V encodings as port-1 instructions.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-steer
+      heading: "Steering and decode"
+      quote: >
+        vandn, vrol or vror in ``.vv`` or ``.vx`` form, vror ``.vi``, vbrev8 or vrev8 (Zvkb)
+    notes: >
+      Owner node: VCryptoDecode.
+
+  - id: spec-hxi2.b4
+    kind: function
+    statement: >
+      Every other 0x77 encoding must be illegal.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-steer
+      heading: "Steering and decode"
+      quote: >
+        Every other 0x77 encoding is illegal.
+    notes: >
+      Owner node: VCryptoDecode.
+
+  - id: spec-hxi2.b5
+    kind: function
+    statement: >
+      v_opcode must include 0x77 only when usingHxi2.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-steer
+      heading: "Steering and decode"
+      quote: >
+        The opcode 0x77 is added to the positive match in ``DecodeUnit.v_opcode`` only when ``usingHxi2``.
+    notes: >
+      Owner node: DecodeUnit.
+
+  - id: spec-hxi2.b6
+    kind: function
+    statement: >
+      VDecode must not recognize the Zvkb OP-V encodings when usingHxi2.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-steer
+      heading: "Steering and decode"
+      quote: >
+        ``VDecode`` must not recognise the Zvkb OP-V encodings when ``usingHxi2``
+    notes: >
+      Owner node: VDecode.
+
+  - id: spec-hxi2.b7
+    kind: function
+    statement: >
+      A port-1 uop must set is_vec, iq_type(IQ_V_ALU), hxi_id 1 and fu_code(FC_HXI1) with FC_ALU clear.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-steer
+      heading: "Steering and decode"
+      quote: >
+        A recognized port-1 uop sets ``is_vec``, ``dst_rtype = RT_VEC``, ``iq_type(IQ_V_ALU)``, ``hxi_id = 1`` and ``fu_code(FC_HXI1)`` with ``fu_code(FC_ALU)`` clear.
+    notes: >
+      Owner node: VCryptoDecode.
+
+  - id: spec-hxi2.b8
+    kind: structure
+    statement: >
+      MicroOp must carry a 1-bit hxi_id, elaborated only when usingRVV and usingHxi2.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-steer
+      heading: "Steering and decode"
+      quote: >
+        ``hxi_id`` is a 1-bit MicroOp field next to ``is_vec``
+    notes: >
+      Owner node: MicroOp.
+
+  - id: spec-hxi2.b9
+    kind: function
+    statement: >
+      Every non-port-1 vector uop must have hxi_id 0.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-steer
+      heading: "Steering and decode"
+      quote: >
+        Every other vector uop has ``hxi_id = 0``.
+    notes: >
+      Owner node: VCryptoDecode.
+
+  - id: spec-hxi2.b10
+    kind: function
+    statement: >
+      v_uses_vs2 must be 1 for every port-1 op.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-steer
+      heading: "Steering and decode"
+      quote: >
+        ``v_uses_vs2`` is 1 for every port-1 op.
+    notes: >
+      Owner node: VCryptoDecode.
+
+  - id: spec-hxi2.b11
+    kind: function
+    statement: >
+      v_uses_vs1 must be 1 only for vghsh, vsha2, vsm3me and the Zvkb .vv forms.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-steer
+      heading: "Steering and decode"
+      quote: >
+        ``v_uses_vs1`` is 1 only for vghsh
+    notes: >
+      Owner node: VCryptoDecode.
+
+  - id: spec-hxi2.b12
+    kind: function
+    statement: >
+      v_uses_vs3 must be 1 for every port-1 op.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-steer
+      heading: "Steering and decode"
+      quote: >
+        ``v_uses_vs3`` is 1 for every port-1 op
+    notes: >
+      Owner node: VCryptoDecode.
+
+  - id: spec-hxi2.b13
+    kind: function
+    statement: >
+      lrs1 must be read only for Zvkb .vx.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-steer
+      heading: "Steering and decode"
+      quote: >
+        The scalar source ``lrs1`` is read only for Zvkb ``.vx``
+    notes: >
+      Owner node: VCryptoDecode.
+
+  - id: spec-hxi2.b14
+    kind: function
+    statement: >
+      Masked encodings (vm = 0) must be illegal for every port-1 op.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-steer
+      heading: "Steering and decode"
+      quote: >
+        Masked encodings (``vm = 0``) are illegal for every port-1 op.
+    notes: >
+      Owner node: VCryptoDecode.
+
+  - id: spec-hxi2.b15
+    kind: function
+    statement: >
+      Decode must raise illegal-instruction for every statically knowable port-1 violation.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-steer
+      heading: "Steering and decode"
+      quote: >
+        Decode raises illegal-instruction for the following, all statically knowable
+    notes: >
+      Owner node: VCryptoDecode.
+
+  - id: spec-hxi2.b16
+    kind: function
+    statement: >
+      funct3 other than 010 on 0x77 must be illegal.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-steer
+      heading: "Steering and decode"
+      quote: >
+        ``funct3`` other than 010 on 0x77
+    notes: >
+      Owner node: VCryptoDecode.
+
+  - id: spec-hxi2.b17
+    kind: function
+    statement: >
+      A vsew other than 32 must be illegal, except 32 or 64 for SHA-2 and any SEW for Zvkb.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-steer
+      heading: "Steering and decode"
+      quote: >
+        ``vsew`` other than 32 (32 or 64 for SHA-2, any SEW for Zvkb)
+    notes: >
+      Owner node: VCryptoDecode.
+
+  - id: spec-hxi2.b18
+    kind: function
+    statement: >
+      LMUL * VLEN below the element-group width must be illegal.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-steer
+      heading: "Steering and decode"
+      quote: >
+        ``LMUL * VLEN`` below the element-group width
+    notes: >
+      Owner node: VCryptoDecode.
+
+  - id: spec-hxi2.b19
+    kind: function
+    statement: >
+      Register operands not aligned to the group size must be illegal.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-steer
+      heading: "Steering and decode"
+      quote: >
+        not aligned to the group size
+    notes: >
+      Owner node: VCryptoDecode.
+
+  - id: spec-hxi2.b20
+    kind: function
+    statement: >
+      Violations of the vd/vs2/vs1 register-group overlap rules must be illegal.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-steer
+      heading: "Steering and decode"
+      quote: >
+        the register-group overlap rules between ``vd``
+    notes: >
+      Owner node: VCryptoDecode.
+
+  - id: spec-hxi2.b22
+    kind: function
+    statement: >
+      dec_uses_vtype must include the port-1 lane.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-steer
+      heading: "Steering and decode"
+      quote: >
+        ``dec_uses_vtype`` includes the port-1 lane so a poisoned vtype traps.
+    notes: >
+      Owner node: VecDecode.
+
+  - id: spec-hxi2.b23
+    kind: function
+    statement: >
+      VCryptoDecode must recognize the Zvkb encodings only when hxi1Zvkb is true.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-steer
+      heading: "Steering and decode"
+      quote: >
+        only when ``hxi1Zvkb`` is true
+    notes: >
+      Owner node: VCryptoDecode.
+
+  - id: spec-hxi2.b24
+    kind: function
+    statement: >
+      When usingHxi2 and hxi1Zvkb is false the Zvkb encodings must decode illegal.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-steer
+      heading: "Steering and decode"
+      quote: >
+        the Zvkb encodings are decoded illegal by ``VCryptoDecode`` and never execute
+    notes: >
+      Owner node: VCryptoDecode.
+
+  - id: spec-hxi2.b25
+    kind: function
+    statement: >
+      VDecode must not recognize the Zvkb encodings when usingHxi2, whatever hxi1Zvkb is.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-steer
+      heading: "Steering and decode"
+      quote: >
+        whatever ``hxi1Zvkb`` is
+    notes: >
+      Owner node: VDecode.
+
+  - id: spec-hxi2.b26
+    kind: interface
+    statement: >
+      The ENABLE_ZVKB parameter of the port-1 BlackBox must be driven from hxi1Zvkb.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-steer
+      heading: "Steering and decode"
+      quote: >
+        it drives the ``ENABLE_ZVKB`` parameter of the port-1 BlackBox
+    notes: >
+      Owner node: tt_cii_host_wrap_crypto.
+
+  - id: spec-hxi2.b27
+    kind: function
+    statement: >
+      A port-1 uop must have v_is_whole_reg 0.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-steer
+      heading: "Steering and decode"
+      quote: >
+        and ``v_is_whole_reg`` is 0
+    notes: >
+      Owner node: VCryptoDecode.
+
+  - id: spec-hxi2.c1
+    kind: function
+    statement: >
+      A Zvk crypto op with vl or vstart not a multiple of its element-group size must be architecturally undefined for the coprocessor.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-egs
+      heading: "Element-group alignment of ``vl`` and ``vstart``"
+      quote: >
+        is therefore architecturally undefined for the coprocessor
+    notes: >
+      Owner node: VCryptoDecode.
+
+  - id: spec-hxi2.c2
+    kind: function
+    statement: >
+      The coprocessor must process floor(vl / EGS) element groups starting at group floor(vstart / EGS).
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-egs
+      heading: "Element-group alignment of ``vl`` and ``vstart``"
+      quote: >
+        must process ``floor(vl / EGS)`` element groups starting at group ``floor(vstart / EGS)``
+    notes: >
+      Owner node: VCryptoDecode.
+
+  - id: spec-hxi2.c3
+    kind: function
+    statement: >
+      The coprocessor must never hang on an undefined vl or vstart.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-egs
+      heading: "Element-group alignment of ``vl`` and ``vstart``"
+      quote: >
+        and must never hang
+    notes: >
+      Owner node: VCryptoDecode.
+
+  - id: spec-hxi2.c4
+    kind: function
+    statement: >
+      The host must not check vl or vstart at issue for port 1.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-egs
+      heading: "Element-group alignment of ``vl`` and ``vstart``"
+      quote: >
+        The host does not check ``vl`` or ``vstart`` at issue.
+    notes: >
+      Owner node: VecCiiIssue.
+
+  - id: spec-hxi2.c5
+    kind: function
+    statement: >
+      Zvkb ops must have an element-group size of 1 and no vl/vstart alignment constraint.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-egs
+      heading: "Element-group alignment of ``vl`` and ``vstart``"
+      quote: >
+        Zvkb ops have an element-group size of 1
+    notes: >
+      Owner node: VCryptoDecode.
+
+  - id: spec-hxi2.c6
+    kind: structure
+    statement: >
+      MicroOp must carry v_vs2_single, elaborated only when usingRVV and usingHxi2.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-emul
+      heading: "Per-source EMUL"
+      quote: >
+        A new MicroOp bit ``v_vs2_single``
+    notes: >
+      Owner node: MicroOp.
+
+  - id: spec-hxi2.c7
+    kind: function
+    statement: >
+      When v_vs2_single is set the mapper group read must read exactly one vs2 member.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-emul
+      heading: "Per-source EMUL"
+      quote: >
+        the mapper group read in ``VecMapTable`` (the non-reuse path)
+    notes: >
+      Owner node: VecMapTable.
+
+  - id: spec-hxi2.c8
+    kind: function
+    statement: >
+      When v_vs2_single is set the iq_v_alu slots must pass members 1 for vs2 to VecGroupReady.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-emul
+      heading: "Per-source EMUL"
+      quote: >
+        which pass ``members = Mux(v_vs2_single, 1, v_emul)``
+    notes: >
+      Owner node: VecIssueSlot.
+
+  - id: spec-hxi2.c9
+    kind: function
+    statement: >
+      Every other source of every port-1 op must use v_emul.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-emul
+      heading: "Per-source EMUL"
+      quote: >
+        Every other source of every port-1 op uses ``v_emul``.
+    notes: >
+      Owner node: VecMapTable.
+
+  - id: spec-hxi2.c10
+    kind: function
+    statement: >
+      The coprocessor must request vs2 at op_offset 0 only for the .vs forms.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-emul
+      heading: "Per-source EMUL"
+      quote: >
+        The coprocessor requests ``vs2`` at ``op_offset`` 0 only for the ``.vs`` forms.
+    notes: >
+      Owner node: VecCiiOperandServer.
+
+  - id: spec-hxi2.c11
+    kind: function
+    statement: >
+      v_vs2_single must never be set on a port-0 uop.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-emul
+      heading: "Per-source EMUL"
+      quote: >
+        is never set on a port-0 uop
+    notes: >
+      Owner node: VecMapTable.
+
+  - id: spec-hxi2.c12
+    kind: function
+    statement: >
+      When v_vs2_single is set the reuse-path src2_emul must be forced to 1.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-emul
+      heading: "Per-source EMUL"
+      quote: >
+        on the reuse path ``src2_emul`` is forced to 1
+    notes: >
+      Owner node: VecMapTable.
+
+  - id: spec-hxi2.c13
+    kind: function
+    statement: >
+      When v_vs2_single is set the bypass hit, pvs2_busy summary and per-member vs2_rdy must cover one vs2 member.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-emul
+      heading: "Per-source EMUL"
+      quote: >
+        the three readiness terms in ``VecRenameSpace``
+    notes: >
+      Owner node: VecRenameSpace.
+
+  - id: spec-hxi2.c14
+    kind: function
+    statement: >
+      When v_vs2_single is set the pvs2_busy read must cover one member.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-emul
+      heading: "Per-source EMUL"
+      quote: >
+        the ``pvs2_busy`` read in ``VecBusyTable``
+    notes: >
+      Owner node: VecBusyTable.
+
+  - id: spec-hxi2.c15
+    kind: function
+    statement: >
+      For hxi_id 1 src1_emul and src2_emul must resolve to v_emul and never to the funct EMUL table.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-emul
+      heading: "Per-source EMUL"
+      quote: >
+        the ``src1_emul`` and ``src2_emul`` terms resolve to ``v_emul``
+    notes: >
+      Owner node: VecRenameSpace.
+
+  - id: spec-hxi2.d1
+    kind: function
+    statement: >
+      Port-1 uops must be dispatched to the shared IQ_V_ALU with no dispatch, IQ_SZ or IssueParams change.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-iq
+      heading: "Port steering in the shared issue queue"
+      quote: >
+        Port 1 has no queue of its own.
+    notes: >
+      Owner node: VecPipeline.
+
+  - id: spec-hxi2.d2
+    kind: interface
+    statement: >
+      iq_v_alu.fu_types(0) must be the concatenation of the FC_ALU bit from cii and the FC_HXI1 bit from cii1.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-iq
+      heading: "Port steering in the shared issue queue"
+      quote: >
+        the ``FC_ALU`` bit is ``cii.fu_types`` and the ``FC_HXI1`` bit is ``cii1.fu_types``
+    notes: >
+      Owner node: VecPipeline.
+
+  - id: spec-hxi2.d3
+    kind: timing
+    statement: >
+      Each port must advertise its FC bit only with an issue credit and a free tag, from a registered gate exact to the beat.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-iq
+      heading: "Port steering in the shared issue queue"
+      quote: >
+        from a registered gate exact to the beat
+    notes: >
+      Owner node: VecCiiIssue.
+
+  - id: spec-hxi2.d4
+    kind: function
+    statement: >
+      Port 0 credit must never advertise FC_HXI1.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-iq
+      heading: "Port steering in the shared issue queue"
+      quote: >
+        Port 0's credit never advertises ``FC_HXI1`` and the converse.
+    notes: >
+      Owner node: VecCiiIssue.
+
+  - id: spec-hxi2.d5
+    kind: function
+    statement: >
+      Host k must accept a grant only when hxi_id equals k.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-iq
+      heading: "Port steering in the shared issue queue"
+      quote: >
+        host ``k`` accepts it only when ``hxi_id == k``
+    notes: >
+      Owner node: VecPipeline.
+
+  - id: spec-hxi2.d6
+    kind: function
+    statement: >
+      The scalar, FP, pvl and CSR read requests must be shared and muxed between the hosts, with the response broadcast.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-iq
+      heading: "Port steering in the shared issue queue"
+      quote: >
+        so the request is the OR (a mux) of the two hosts' requests and the response is broadcast
+    notes: >
+      Owner node: VecPipeline.
+
+  - id: spec-hxi2.d7
+    kind: function
+    statement: >
+      An entry with hxi_id 1 must be eligible only when request && brResolved in every mode including srcReuse.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-iq
+      heading: "Port steering in the shared issue queue"
+      quote: >
+        eligibility is ``request && brResolved`` in every mode including ``srcReuse``
+    notes: >
+      Owner node: VecIssueSlot.
+
+  - id: spec-hxi2.d10
+    kind: function
+    statement: >
+      The +vec_no_pnr_gate plusarg must be forced off for hxi_id 1.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-iq
+      heading: "Port steering in the shared issue queue"
+      quote: >
+        ``+vec_no_pnr_gate`` is forced off for ``hxi_id = 1``
+    notes: >
+      Owner node: VecIssueSlot.
+
+  - id: spec-hxi2.d11
+    kind: function
+    statement: >
+      VCryptoDecode must set v_is_whole_reg 0 so that the slot waits for the old-destination group.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-iq
+      heading: "Port steering in the shared issue queue"
+      quote: >
+        every port-1 op has it clear
+    notes: >
+      Owner node: VCryptoDecode.
+
+  - id: spec-hxi2.d12
+    kind: function
+    statement: >
+      is_hxi must be is_vec && iq_type(IQ_V_ALU) && !hxi_id when usingHxi2.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-iq
+      heading: "Port steering in the shared issue queue"
+      quote: >
+        ``is_hxi`` in ``VecRenameSpace`` is ``is_vec && iq_type(IQ_V_ALU) && !hxi_id`` when ``usingHxi2``
+    notes: >
+      Owner node: VecRenameSpace.
+
+  - id: spec-hxi2.d13
+    kind: function
+    statement: >
+      The port-1 issue packet must carry src_reuse_hint 0.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-iq
+      heading: "Port steering in the shared issue queue"
+      quote: >
+        The issue packet carries ``src_reuse_hint = 0`` on port 1.
+    notes: >
+      Owner node: VecCiiIssue.
+
+  - id: spec-hxi2.d14
+    kind: function
+    statement: >
+      Without srcReuse an entry must be eligible for grant only if its port advertises.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-iq
+      heading: "Port steering in the shared issue queue"
+      quote: >
+        the oldest eligible entry issues, and an entry is eligible for grant only if its port advertises
+    notes: >
+      Owner node: VecIssueUnit.
+
+  - id: spec-hxi2.d15
+    kind: function
+    statement: >
+      Under srcReuse the older_pending term must be per-port: an entry is blocked only by older unissued entries with the same hxi_id.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-iq
+      heading: "Port steering in the shared issue queue"
+      quote: >
+        an entry is blocked only by older unissued entries with the same ``hxi_id``
+    notes: >
+      Owner node: VecIssueUnit.
+
+  - id: spec-hxi2.d16
+    kind: function
+    statement: >
+      Under srcReuse only port-0 entries must be subject to the in-order rule.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-iq
+      heading: "Port steering in the shared issue queue"
+      quote: >
+        and only port-0 entries are subject to it
+    notes: >
+      Owner node: VecIssueUnit.
+
+  - id: spec-hxi2.d17
+    kind: function
+    statement: >
+      A port-1 credit stall must not block port 0 and the converse.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-iq
+      heading: "Port steering in the shared issue queue"
+      quote: >
+        A port-1 credit stall therefore cannot wedge port 0, and the converse.
+    notes: >
+      Owner node: VecIssueUnit.
+
+  - id: spec-hxi2.d18
+    kind: function
+    statement: >
+      A granted port-1 uop must have br_mask 0 and be killed only by an older exception or ROB-head flush.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-iq
+      heading: "Port steering in the shared issue queue"
+      quote: >
+        only an older exception or ROB-head flush kills it
+    notes: >
+      Owner node: VecIssueSlot.
+
+  - id: spec-hxi2.d19
+    kind: function
+    statement: >
+      A slot must wait on pvl busy for port-1 ops.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-iq
+      heading: "Port steering in the shared issue queue"
+      quote: >
+        A slot waits on ``pvl`` busy.
+    notes: >
+      Owner node: VecIssueSlot.
+
+  - id: spec-hxi2.e1
+    kind: structure
+    statement: >
+      VecCiiHost must be parameterized by hxiId, numSrcLanes, speculative and coprocKind, reproducing today's module at the port-0 values.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-port
+      heading: "Per-port host: tags, credits, kill"
+      quote: >
+        ``VecCiiHost`` becomes parameterized by ``hxiId`` (0 or 1)
+    notes: >
+      Owner node: VecCiiHost.
+
+  - id: spec-hxi2.e2
+    kind: structure
+    statement: >
+      VecPipeline must instantiate cii and cii1 as two named instances and not as a Vec.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-port
+      heading: "Per-port host: tags, credits, kill"
+      quote: >
+        as two named instances and not as a ``Vec``
+    notes: >
+      Owner node: VecPipeline.
+
+  - id: spec-hxi2.e3
+    kind: structure
+    statement: >
+      Every port must own its own VecCiiTagTable of 16 tags, credit counters, VecCiiFlush, BlackBox and relay.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-port
+      heading: "Per-port host: tags, credits, kill"
+      quote: >
+        Every port owns its own ``VecCiiTagTable`` (16 tags)
+    notes: >
+      Owner node: VecCiiHost.
+
+  - id: spec-hxi2.e4
+    kind: function
+    statement: >
+      No tag, credit or kill state must be shared between ports.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-port
+      heading: "Per-port host: tags, credits, kill"
+      quote: >
+        No tag, credit or kill state is shared between ports.
+    notes: >
+      Owner node: VecCiiHost.
+
+  - id: spec-hxi2.e5
+    kind: function
+    statement: >
+      Each port issue credit counter must reset to the full complement of 16.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-port
+      heading: "Per-port host: tags, credits, kill"
+      quote: >
+        Each port's issue credit counter resets to the full complement of 16
+    notes: >
+      Owner node: VecCiiIssue.
+
+  - id: spec-hxi2.e6
+    kind: function
+    statement: >
+      A port fu_types advertisement must never exceed that port's own credit and free-tag state.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-port
+      heading: "Per-port host: tags, credits, kill"
+      quote: >
+        never exceeds that port's own credit and free-tag state
+    notes: >
+      Owner node: VecCiiIssue.
+
+  - id: spec-hxi2.e7
+    kind: function
+    statement: >
+      Both ports must receive the same rob_flush and rob_flush_kill.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-port
+      heading: "Per-port host: tags, credits, kill"
+      quote: >
+        Both ports receive the same ``rob_flush`` and ``rob_flush_kill``
+    notes: >
+      Owner node: VecCiiFlush.
+
+  - id: spec-hxi2.e8
+    kind: function
+    statement: >
+      A killed Src-Request must be popped, credited and answered with a don't-care Src-Data beat with no VRF read.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-port
+      heading: "Per-port host: tags, credits, kill"
+      quote: >
+        a killed Src-Request is popped, credited, and answered with a don't-care Src-Data beat with no VRF read
+    notes: >
+      Owner node: VecCiiOperandServer.
+
+  - id: spec-hxi2.e9
+    kind: function
+    statement: >
+      A killed Writeback must be popped and credited with the VRF write, clr_rob, group-done and flag accrual suppressed.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-port
+      heading: "Per-port host: tags, credits, kill"
+      quote: >
+        a killed Writeback is popped and credited with the VRF write, ``clr_rob``, group-done and flag accrual suppressed
+    notes: >
+      Owner node: VecCiiWriteback.
+
+  - id: spec-hxi2.e10
+    kind: function
+    statement: >
+      A killed tag must be freed on its last beat.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-port
+      heading: "Per-port host: tags, credits, kill"
+      quote: >
+        a killed tag is freed on its ``last`` beat
+    notes: >
+      Owner node: VecCiiTagTable.
+
+  - id: spec-hxi2.e11
+    kind: function
+    statement: >
+      Port 1 must be branch-non-speculative, with no branch-mask kill, cop clear or source-reuse state.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-port
+      heading: "Per-port host: tags, credits, kill"
+      quote: >
+        Port 1 is branch-non-speculative
+    notes: >
+      Owner node: VecCiiTagTable.
+
+  - id: spec-hxi2.e13
+    kind: timing
+    statement: >
+      A grant in the cycle of a ROB flush must be killed exactly as on port 0.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-port
+      heading: "Per-port host: tags, credits, kill"
+      quote: >
+        A grant in the cycle of a ROB flush is killed exactly as on port 0.
+    notes: >
+      Owner node: VecCiiFlush.
+
+  - id: spec-hxi2.e14
+    kind: structure
+    statement: >
+      The port-1 BlackBox must be a distinct SV wrapper tt_cii_host_wrap_crypto.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-port
+      heading: "Per-port host: tags, credits, kill"
+      quote: >
+        The port-1 BlackBox is a distinct SV flattening wrapper ``tt_cii_host_wrap_crypto``
+    notes: >
+      Owner node: tt_cii_host_wrap_crypto.
+
+  - id: spec-hxi2.e15
+    kind: function
+    statement: >
+      The existing tt_cii_host_wrap text and the build file list must be unchanged at numHxi = 1.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-port
+      heading: "Per-port host: tags, credits, kill"
+      quote: >
+        The existing ``tt_cii_host_wrap`` text and the build file list are unchanged with ``numHxi = 1``.
+    notes: >
+      Owner node: tt_cii_host_wrap_crypto.
+
+  - id: spec-hxi2.e16
+    kind: interface
+    statement: >
+      The port-1 wrapper must drive Src-Request lane 3 to zero.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-port
+      heading: "Per-port host: tags, credits, kill"
+      quote: >
+        the wrapper drives Src-Request lane 3 to zero
+    notes: >
+      Owner node: tt_cii_host_wrap_crypto.
+
+  - id: spec-hxi2.e17
+    kind: interface
+    statement: >
+      The reset port must be core_reset, active-high and un-inverted, for both ports.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-port
+      heading: "Per-port host: tags, credits, kill"
+      quote: >
+        The reset port is ``core_reset``, active-high and un-inverted, as for port 0.
+    notes: >
+      Owner node: VecCiiHost.
+
+  - id: spec-hxi2.e18
+    kind: structure
+    statement: >
+      The port-1 coprocessor must use three Src-Request lanes, 0-2.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-port
+      heading: "Per-port host: tags, credits, kill"
+      quote: >
+        The port-1 coprocessor uses three Src-Request lanes
+    notes: >
+      Owner node: VecCiiHost.
+
+  - id: spec-hxi2.e19
+    kind: function
+    statement: >
+      The numSrcLanes check must be relaxed to the per-port value.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-port
+      heading: "Per-port host: tags, credits, kill"
+      quote: >
+        is relaxed to this per-port value
+    notes: >
+      Owner node: VecCiiOperandServer.
+
+  - id: spec-hxi2.f1
+    kind: structure
+    statement: >
+      Port 1 must have dedicated, statically partitioned VRF ports with no arbitration.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-vrf
+      heading: "VRF ports and operand delivery"
+      quote: >
+        There is no arbitration between the ports and none is needed.
+    notes: >
+      Owner node: VecRegFile.
+
+  - id: spec-hxi2.f2
+    kind: interface
+    statement: >
+      Read ports R9-R11 must serve Src-Request lanes 0-2 of port 1.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-vrf
+      heading: "VRF ports and operand delivery"
+      quote: >
+        Read ports ``R9``-``R11`` serve Src-Request lanes 0-2 of port 1.
+    notes: >
+      Owner node: VecRegFile.
+
+  - id: spec-hxi2.f3
+    kind: structure
+    statement: >
+      numReadPorts must be 9 + 3 * (numHxi - 1).
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-vrf
+      heading: "VRF ports and operand delivery"
+      quote: >
+        ``numReadPorts`` is ``9 + 3 * (numHxi - 1)``
+    notes: >
+      Owner node: VecRegFile.
+
+  - id: spec-hxi2.f4
+    kind: interface
+    statement: >
+      Write port W3 at index lsuWidth + 1 must serve the single Writeback lane of port 1.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-vrf
+      heading: "VRF ports and operand delivery"
+      quote: >
+        Write port ``W3``, at index ``lsuWidth + 1``, serves port 1's single Writeback lane.
+    notes: >
+      Owner node: VecRegFile.
+
+  - id: spec-hxi2.f5
+    kind: structure
+    statement: >
+      numWritePorts must be 1 + lsuWidth + (numHxi - 1).
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-vrf
+      heading: "VRF ports and operand delivery"
+      quote: >
+        ``numWritePorts`` is ``1 + lsuWidth + (numHxi - 1)``
+    notes: >
+      Owner node: VecRegFile.
+
+  - id: spec-hxi2.f6
+    kind: function
+    statement: >
+      Port 1 must serve VS1, VS2, VS3 and STALE_VD only from the VRF.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-vrf
+      heading: "VRF ports and operand delivery"
+      quote: >
+        Port 1 serves ``VS1``, ``VS2``, ``VS3`` and ``STALE_VD`` only.
+    notes: >
+      Owner node: VecCiiOperandServer.
+
+  - id: spec-hxi2.f7
+    kind: timing
+    statement: >
+      Port 1 must answer Src-Requests in global (cycle, lane) order.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-vrf
+      heading: "VRF ports and operand delivery"
+      quote: >
+        answer Src-Requests in global ``(cycle, lane)`` order
+    notes: >
+      Owner node: VecCiiOperandServer.
+
+  - id: spec-hxi2.f8
+    kind: timing
+    statement: >
+      The host must never stall on a VRF port.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-vrf
+      heading: "VRF ports and operand delivery"
+      quote: >
+        The host never stalls on a VRF port
+    notes: >
+      Owner node: VecCiiOperandServer.
+
+  - id: spec-hxi2.f9
+    kind: function
+    statement: >
+      Port 1 R9-R11 reads must be driven valid every cycle.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-vrf
+      heading: "VRF ports and operand delivery"
+      quote: >
+        Port 1's ``R9``-``R11`` reads are driven valid every cycle
+    notes: >
+      Owner node: VecPipeline.
+
+  - id: spec-hxi2.f10
+    kind: structure
+    statement: >
+      W2 and R5-R8 must not be shared between the ports.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-vrf
+      heading: "VRF ports and operand delivery"
+      quote: >
+        Sharing ``W2`` and ``R5``-``R8`` between the ports is rejected
+    notes: >
+      Owner node: VecPipeline.
+
+  - id: spec-hxi2.g1
+    kind: interface
+    statement: >
+      Group-done lanes must be ordered LCB, cii, VecGroupCopy, cii1.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-complete
+      heading: "Completion: group-done, ROB clear, flags"
+      quote: >
+        lane 0 the LCB, lane 1 ``cii`` (port 0), lane 2 ``VecGroupCopy``, lane 3 ``cii1`` (port 1)
+    notes: >
+      Owner node: VecPipeline.
+
+  - id: spec-hxi2.g2
+    kind: function
+    statement: >
+      Every consumer must assert that its matcher width equals the connected group-done length.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-complete
+      heading: "Completion: group-done, ROB clear, flags"
+      quote: >
+        Every consumer asserts that its matcher width equals the connected length.
+    notes: >
+      Owner node: VecPipeline.
+
+  - id: spec-hxi2.g3
+    kind: structure
+    statement: >
+      The ROB clear must be one lane per producer in the same order, numVecClrPorts lanes, never arbitrated.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-complete
+      heading: "Completion: group-done, ROB clear, flags"
+      quote: >
+        The ROB clear is one lane per producer in the same order, ``numVecClrPorts`` lanes, never arbitrated.
+    notes: >
+      Owner node: VecPipeline.
+
+  - id: spec-hxi2.g4
+    kind: function
+    statement: >
+      Clear lane 3 must be the union of cii1.group_done rob_idx and cii1.clr_rob with the implication group_done.valid -> clr_rob.valid.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-complete
+      heading: "Completion: group-done, ROB clear, flags"
+      quote: >
+        Lane 3 is the union of ``cii1.group_done``'s ``rob_idx`` and ``cii1.clr_rob``
+    notes: >
+      Owner node: VecPipeline.
+
+  - id: spec-hxi2.g5
+    kind: function
+    statement: >
+      On a non-killed port-1 last beat cii1 must emit one group-done, one ROB clear and free the tag in the same cycle.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-complete
+      heading: "Completion: group-done, ROB clear, flags"
+      quote: >
+        On a port-1 ``last`` Writeback beat for a tag that is not killed, ``cii1`` emits one group-done, one ROB clear and frees the tag in the same cycle.
+    notes: >
+      Owner node: VecCiiComplete.
+
+  - id: spec-hxi2.g6
+    kind: function
+    statement: >
+      vec_rob_flags lane 3 must be tied to zero.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-complete
+      heading: "Completion: group-done, ROB clear, flags"
+      quote: >
+        ``vec_rob_flags`` lane 3 is tied to zero
+    notes: >
+      Owner node: Rob.
+
+  - id: spec-hxi2.g7
+    kind: function
+    statement: >
+      An assertion must fire if a port-1 Writeback beat carries a non-zero wb_status.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-complete
+      heading: "Completion: group-done, ROB clear, flags"
+      quote: >
+        an assertion fires if a port-1 Writeback beat carries a non-zero ``wb_status``
+    notes: >
+      Owner node: VecCiiWriteback.
+
+  - id: spec-hxi2.g8
+    kind: structure
+    statement: >
+      Port 1 must have no scalar-result write path.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-complete
+      heading: "Completion: group-done, ROB clear, flags"
+      quote: >
+        Port 1 produces no scalar result
+    notes: >
+      Owner node: VecCiiHost.
+
+  - id: spec-hxi2.h1
+    kind: function
+    statement: >
+      The coprocessor must emit exactly one Writeback beat per destination member, with last on the final beat.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-contract
+      heading: "The port-1 coprocessor contract"
+      quote: >
+        it must emit exactly one Writeback beat for each destination member
+    notes: >
+      Owner node: VecCiiWriteback.
+
+  - id: spec-hxi2.h2
+    kind: function
+    statement: >
+      Unwritten members and bytes must carry the old destination value pulled with STALE_VD.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-contract
+      heading: "The port-1 coprocessor contract"
+      quote: >
+        must carry the old destination value, pulled with ``STALE_VD``
+    notes: >
+      Owner node: VecCiiOperandServer.
+
+  - id: spec-hxi2.h3
+    kind: function
+    statement: >
+      A zero-group or illegal-at-execute op must still emit the full member set with old-vd data and last.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-contract
+      heading: "The port-1 coprocessor contract"
+      quote: >
+        must still emit the full member set with old-``vd`` data and ``last`` set
+    notes: >
+      Owner node: VecCiiWriteback.
+
+  - id: spec-hxi2.h4
+    kind: function
+    statement: >
+      The host must answer every Src-Request with exactly one Src-Data beat in request order, including for a killed tag.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-contract
+      heading: "The port-1 coprocessor contract"
+      quote: >
+        Every Src-Request it issues must be answered by the host with exactly one Src-Data beat
+    notes: >
+      Owner node: VecCiiOperandServer.
+
+  - id: spec-hxi2.h5
+    kind: function
+    statement: >
+      The coprocessor must consume every Src-Data beat it requested.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-contract
+      heading: "The port-1 coprocessor contract"
+      quote: >
+        It must consume every Src-Data beat it requested.
+    notes: >
+      Owner node: VecCiiOperandServer.
+
+  - id: spec-hxi2.h6
+    kind: function
+    statement: >
+      The coprocessor must pop the Issue channel only when it can accept the instruction.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-contract
+      heading: "The port-1 coprocessor contract"
+      quote: >
+        It must pop the Issue channel only when it can accept the instruction
+    notes: >
+      Owner node: VecCiiIssue.
+
+  - id: spec-hxi2.h7
+    kind: function
+    statement: >
+      The coprocessor must execute the ops of a port in order.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-contract
+      heading: "The port-1 coprocessor contract"
+      quote: >
+        It executes ops of a port in order
+    notes: >
+      Owner node: VecCiiHost.
+
+  - id: spec-hxi2.h8
+    kind: function
+    statement: >
+      wb_status must be zero on port 1.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-contract
+      heading: "The port-1 coprocessor contract"
+      quote: >
+        ``wb_status`` is zero and ``src_reuse_hint`` is ignored.
+    notes: >
+      Owner node: VecCiiWriteback.
+
+  - id: spec-hxi2.h9
+    kind: function
+    statement: >
+      Encodings that decode rejects must never reach the host issue path.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-contract
+      heading: "The port-1 coprocessor contract"
+      quote: >
+        never reach the host issue path
+    notes: >
+      Owner node: VCryptoDecode.
+
+  - id: spec-hxi2.i1
+    kind: structure
+    statement: >
+      Port 1 must have no D$, TLB or LSQ port.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-order
+      heading: "Ordering with memory and across ports"
+      quote: >
+        Port 1 has no memory side effects, no D$ port, no TLB port and no LSQ port.
+    notes: >
+      Owner node: VecPipeline.
+
+  - id: spec-hxi2.i2
+    kind: function
+    statement: >
+      A port-1 op reading a register written by a port-0 op must wait for the port-0 group-done on lane 1, and the converse.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-order
+      heading: "Ordering with memory and across ports"
+      quote: >
+        a port-1 op reading a register written by a port-0 op waits for the port-0 group-done on lane 1
+    notes: >
+      Owner node: VecIssueSlot.
+
+  - id: spec-hxi2.i3
+    kind: function
+    statement: >
+      csr_vs_dirty must cover port-1 uops, commit-sourced.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-order
+      heading: "Ordering with memory and across ports"
+      quote: >
+        ``csr_vs_dirty`` is commit-sourced and covers port-1 uops
+    notes: >
+      Owner node: VecPipeline.
+
+  - id: spec-hxi2.i4
+    kind: function
+    statement: >
+      Exhausting tags or credits on port 1 must make only port-1 entries ineligible.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-live
+      heading: "Deadlock and liveness analysis"
+      quote: >
+        Exhausting tags or credits on port 1 makes port-1 entries ineligible and nothing else.
+    notes: >
+      Owner node: VecIssueUnit.
+
+  - id: spec-hxi2.i5
+    kind: function
+    statement: >
+      Among eligible entries the oldest must win the single grant.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-live
+      heading: "Deadlock and liveness analysis"
+      quote: >
+        Among eligible entries the oldest wins the single grant.
+    notes: >
+      Owner node: VecIssueUnit.
+
+  - id: spec-hxi2.i6
+    kind: function
+    statement: >
+      A flush while a tag drains must leave killed set with no re-initialization.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-live
+      heading: "Deadlock and liveness analysis"
+      quote: >
+        A flush while a tag drains leaves ``killed`` set, with no re-initialization.
+    notes: >
+      Owner node: VecCiiFlush.
+
+  - id: spec-hxi2.j1
+    kind: function
+    statement: >
+      Children must regenerate before their parents.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-nodes
+      heading: "Node-change list and regeneration order"
+      quote: >
+        Children regenerate before their parents.
+    notes: >
+      Owner node: VecPipeline.
+
+  - id: spec-hxi2.j2
+    kind: structure
+    statement: >
+      The hard require(numReadPorts == 9) must be removed.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-nodes
+      heading: "Node-change list and regeneration order"
+      quote: >
+        remove ``require(numReadPorts == 9)``
+    notes: >
+      Owner node: VecRegFile.
+
+  - id: spec-hxi2.j3
+    kind: structure
+    statement: >
+      A WithHxi2 config fragment must set numHxi = 2.
+    source:
+      file: docs_caracal/src/hxi2.rst
+      anchor: hxi2-nodes
+      heading: "Node-change list and regeneration order"
+      quote: >
+        Add ``WithHxi2`` (sets ``numHxi = 2``)
+    notes: >
+      Owner node: BoomConfigMixins.
+
+coverage:
+
+  - file: docs_caracal/src/hxi2.rst
+    heading: "Dual-HXI: a Second Coprocessor Port"
+    skipped: non-normative introduction and terminology
+
+  - file: docs_caracal/src/hxi2.rst
+    anchor: hxi2-scope
+    heading: "Scope and fixed decisions"
+    skipped: restates the owner decisions; each is a requirement in the section that realizes it
+
+  - file: docs_caracal/src/hxi2.rst
+    anchor: hxi2-params
+    heading: "Configuration and parameters"
+    reqs: [spec-hxi2.a1, spec-hxi2.a2, spec-hxi2.a3, spec-hxi2.a5, spec-hxi2.a6, spec-hxi2.a7, spec-hxi2.a14]
+
+  - file: docs_caracal/src/hxi2.rst
+    anchor: hxi2-identity
+    heading: "The ``numHxi = 1`` identity argument"
+    reqs: [spec-hxi2.a4, spec-hxi2.a8, spec-hxi2.a9, spec-hxi2.a11, spec-hxi2.a13, spec-hxi2.a19, spec-hxi2.a20]
+
+  - file: docs_caracal/src/hxi2.rst
+    anchor: hxi2-steer
+    heading: "Steering and decode"
+    reqs: [spec-hxi2.b1, spec-hxi2.b2, spec-hxi2.b3, spec-hxi2.b4, spec-hxi2.b5, spec-hxi2.b6, spec-hxi2.b7, spec-hxi2.b8, spec-hxi2.b9, spec-hxi2.b10, spec-hxi2.b11, spec-hxi2.b12, spec-hxi2.b13, spec-hxi2.b14, spec-hxi2.b15, spec-hxi2.b16, spec-hxi2.b17, spec-hxi2.b18, spec-hxi2.b19, spec-hxi2.b20, spec-hxi2.b22, spec-hxi2.b23, spec-hxi2.b24, spec-hxi2.b25, spec-hxi2.b26, spec-hxi2.b27]
+
+  - file: docs_caracal/src/hxi2.rst
+    anchor: hxi2-egs
+    heading: "Element-group alignment of ``vl`` and ``vstart``"
+    reqs: [spec-hxi2.c1, spec-hxi2.c2, spec-hxi2.c3, spec-hxi2.c4, spec-hxi2.c5]
+
+  - file: docs_caracal/src/hxi2.rst
+    anchor: hxi2-emul
+    heading: "Per-source EMUL"
+    reqs: [spec-hxi2.c6, spec-hxi2.c7, spec-hxi2.c8, spec-hxi2.c9, spec-hxi2.c10, spec-hxi2.c11, spec-hxi2.c12, spec-hxi2.c13, spec-hxi2.c14, spec-hxi2.c15]
+
+  - file: docs_caracal/src/hxi2.rst
+    anchor: hxi2-iq
+    heading: "Head-of-line blocking and ordering"
+    skipped: covered by the Port steering requirements (d14-d19)
+
+  - file: docs_caracal/src/hxi2.rst
+    anchor: hxi2-iq
+    heading: "Port steering in the shared issue queue"
+    reqs: [spec-hxi2.d1, spec-hxi2.d2, spec-hxi2.d3, spec-hxi2.d4, spec-hxi2.d5, spec-hxi2.d6, spec-hxi2.d7, spec-hxi2.d10, spec-hxi2.d11, spec-hxi2.d12, spec-hxi2.d13, spec-hxi2.d14, spec-hxi2.d15, spec-hxi2.d16, spec-hxi2.d17, spec-hxi2.d18, spec-hxi2.d19]
+
+  - file: docs_caracal/src/hxi2.rst
+    anchor: hxi2-iq-tradeoff
+    heading: "Why a dedicated queue was rejected"
+    skipped: records the rejected dedicated-queue alternative; non-normative
+
+  - file: docs_caracal/src/hxi2.rst
+    anchor: hxi2-port
+    heading: "Per-port host: tags, credits, kill"
+    reqs: [spec-hxi2.e1, spec-hxi2.e2, spec-hxi2.e3, spec-hxi2.e4, spec-hxi2.e5, spec-hxi2.e6, spec-hxi2.e7, spec-hxi2.e8, spec-hxi2.e9, spec-hxi2.e10, spec-hxi2.e11, spec-hxi2.e13, spec-hxi2.e14, spec-hxi2.e15, spec-hxi2.e16, spec-hxi2.e17, spec-hxi2.e18, spec-hxi2.e19]
+
+  - file: docs_caracal/src/hxi2.rst
+    anchor: hxi2-vrf
+    heading: "VRF ports and operand delivery"
+    reqs: [spec-hxi2.f1, spec-hxi2.f2, spec-hxi2.f3, spec-hxi2.f4, spec-hxi2.f5, spec-hxi2.f6, spec-hxi2.f7, spec-hxi2.f8, spec-hxi2.f9, spec-hxi2.f10]
+
+  - file: docs_caracal/src/hxi2.rst
+    anchor: hxi2-complete
+    heading: "Completion: group-done, ROB clear, flags"
+    reqs: [spec-hxi2.g1, spec-hxi2.g2, spec-hxi2.g3, spec-hxi2.g4, spec-hxi2.g5, spec-hxi2.g6, spec-hxi2.g7, spec-hxi2.g8]
+
+  - file: docs_caracal/src/hxi2.rst
+    anchor: hxi2-contract
+    heading: "The port-1 coprocessor contract"
+    reqs: [spec-hxi2.h1, spec-hxi2.h2, spec-hxi2.h3, spec-hxi2.h4, spec-hxi2.h5, spec-hxi2.h6, spec-hxi2.h7, spec-hxi2.h8, spec-hxi2.h9]
+
+  - file: docs_caracal/src/hxi2.rst
+    anchor: hxi2-order
+    heading: "Ordering with memory and across ports"
+    reqs: [spec-hxi2.i1, spec-hxi2.i2, spec-hxi2.i3]
+
+  - file: docs_caracal/src/hxi2.rst
+    anchor: hxi2-live
+    heading: "Deadlock and liveness analysis"
+    reqs: [spec-hxi2.i4, spec-hxi2.i5, spec-hxi2.i6]
+
+  - file: docs_caracal/src/hxi2.rst
+    anchor: hxi2-nodes
+    heading: "Node-change list and regeneration order"
+    reqs: [spec-hxi2.a15, spec-hxi2.a16, spec-hxi2.a17, spec-hxi2.a18, spec-hxi2.j1, spec-hxi2.j2, spec-hxi2.j3]
+
+  - file: docs_caracal/src/hxi2.rst
+    anchor: hxi2-blast
+    heading: "Ungated blast radius"
+    skipped: list of nodes to regenerate; derived from the requirements above
+
+  - file: docs_caracal/src/hxi2.rst
+    anchor: hxi2-escal
+    heading: "Escalations"
+    skipped: open owner questions, not obligations

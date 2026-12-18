@@ -190,6 +190,16 @@ from Tenstorrent Inc.
        enforce it. A MicroOp port would be a wide bundle replicated up to five
        times per slot in all three queues, and it would let a future edit resolve
        `is_shared` or `vm` here instead of once in the slot.
+
+  ---- HEAD RECONCILIATION (members present in the committed generated file; a regeneration must keep them) ----
+
+//@req-spec-issue.g15
+`live_busy` — `Input(Vec(groupMembers, Bool()))`: the live busy bit of each member's PRN, indexed by this tracker's own `prns`. It makes a
+lost `group_done` pulse recoverable: on the HOLD arm only, `member_rdy_next(i) = Mux(load, in_member_rdy(i), member_rdy(i) ||
+member_hit(i) || !live_busy(i))`, and the exported `out_member_rdy(i) = member_rdy(i) || member_hit(i) || (!load && !live_busy(i))`. The
+level is NOT OR-ed onto the load arm: on a load cycle `prns` names the register occupant (or, in a store slot's `rdy_vs3`, the incoming
+uop), so a level taken there would hand the arriving uop a verdict on someone else's registers. The term is monotonic within a residency:
+only ever OR-ed in, never used to clear.
   <|end_ports|>
 
   <|begin_logic|>

@@ -64,6 +64,8 @@ class VecDecode(implicit p: Parameters) extends BoomModule
   val ls    = Module(new VLSDecode())
   val vset  = Module(new VsetDecode())
   val vcfg  = Module(new VConfigUnit())
+  //@req-spec-hxi2.a13
+  val crypt = if (usingHxi2) Some(Module(new VCryptoDecode())) else None
 
   // ==========================================================================
   // ---- vcfg: whole-vector pass-throughs (this module reads none of these) --
@@ -97,8 +99,10 @@ class VecDecode(implicit p: Parameters) extends BoomModule
     val isArithLane = arith.io.is_arith(w)
     val isMemLane   = desc.is_vls
     val isVsetLane  = vset.io.dec_is_vset(w)
-    val rvvRecognized = isArithLane || isMemLane || isVsetLane
-    assert(!io.dec_valids(w) || PopCount(Seq(isArithLane, isMemLane, isVsetLane)) <= 1.U,
+    //@req-spec-hxi2.b22
+    val isCryptLane = crypt.map(_.io.is_crypto(w)).getOrElse(false.B)
+    val rvvRecognized = isArithLane || isMemLane || isVsetLane || isCryptLane
+    assert(!io.dec_valids(w) || PopCount(Seq(isArithLane, isMemLane, isVsetLane) ++ crypt.map(_ => isCryptLane)) <= 1.U,
       "VecDecode: more than one of {arith, ls, vset} recognized the same lane")
 
     // ========================================================================
@@ -113,6 +117,14 @@ class VecDecode(implicit p: Parameters) extends BoomModule
     arith.io.ls_in(w).is_store     := desc.is_store
     arith.io.ls_in(w).is_whole_reg := desc.is_whole_reg
     arith.io.ls_in(w).nf           := desc.nf
+
+    //@req-spec-hxi2.b22
+    crypt.foreach { c =>
+      c.io.inst(w)     := io.dec_insns(w)
+      c.io.valid(w)    := io.dec_valids(w)
+      c.io.uop_in(w)   := io.dec_uops_in(w)
+      c.io.vtype_in(w) := vcfg.io.dec_vconfig(w)
+    }
 
     // ========================================================================
     // ---- vset (VsetDecode): feed dec_vconfig (seam c) and prev_vtype ----
@@ -137,7 +149,8 @@ class VecDecode(implicit p: Parameters) extends BoomModule
                          (io.dec_insns(w)(14, 12) === 3.U) &&    // OPIVI
                          (io.dec_insns(w)(31, 26) === 0x27.U)    // funct6
     vcfg.io.dec_uses_vtype(w) := (isArithLane && !isWholeRegMove) ||
-                                 (desc.is_vls && !desc.is_whole_reg && !desc.is_mask)
+                                 (desc.is_vls && !desc.is_whole_reg && !desc.is_mask) ||
+                                 isCryptLane //@req-spec-hxi2.b22
 
     // ========================================================================
     // ---- The memory-side EMUL derivation (this module's own, part 5) -------
@@ -207,6 +220,32 @@ class VecDecode(implicit p: Parameters) extends BoomModule
         uopOut.v_is_masked.get := arith.io.uop_out(w).v_is_masked.get
         uopOut.v_is_whole_reg.get := isWholeRegMove
         uopOut.fu_code(FC_ALU) := true.B
+      }
+
+      //@req-spec-hxi2.a13
+      crypt.foreach { c =>
+        when (isCryptLane) {
+          uopOut.is_vec.get         := c.io.uop_out(w).is_vec.get
+          uopOut.dst_rtype          := c.io.uop_out(w).dst_rtype
+          uopOut.lvd.get            := c.io.uop_out(w).lvd.get
+          uopOut.lvs1.get           := c.io.uop_out(w).lvs1.get
+          uopOut.lvs2.get           := c.io.uop_out(w).lvs2.get
+          uopOut.lvs3.get           := c.io.uop_out(w).lvs3.get
+          uopOut.lvm.get            := c.io.uop_out(w).lvm.get
+          uopOut.lrs1               := c.io.uop_out(w).lrs1
+          uopOut.lrs1_rtype         := c.io.uop_out(w).lrs1_rtype
+          uopOut.v_eew.get          := c.io.uop_out(w).v_eew.get
+          uopOut.v_emul.get         := c.io.uop_out(w).v_emul.get
+          uopOut.v_uses_vs1.get     := c.io.uop_out(w).v_uses_vs1.get
+          uopOut.v_uses_vs2.get     := c.io.uop_out(w).v_uses_vs2.get
+          uopOut.v_uses_vs3.get     := c.io.uop_out(w).v_uses_vs3.get
+          uopOut.v_is_masked.get    := c.io.uop_out(w).v_is_masked.get
+          uopOut.v_is_whole_reg.get := c.io.uop_out(w).v_is_whole_reg.get
+          uopOut.v_vs2_single.get   := c.io.uop_out(w).v_vs2_single.get
+          uopOut.hxi_id.get         := c.io.uop_out(w).hxi_id.get
+          uopOut.iq_type(IQ_V_ALU)  := c.io.uop_out(w).iq_type(IQ_V_ALU)
+          uopOut.fu_code(FC_HXI1)   := c.io.uop_out(w).fu_code(FC_HXI1)
+        }
       }
 
       // ---- Part 3, vset-lane fields, from vset.uop_out(w) ----
@@ -303,7 +342,8 @@ class VecDecode(implicit p: Parameters) extends BoomModule
       ls.io.lanes(w).illegal ||
       arith.io.vill_trap(w) ||
       vcfg.io.dec_vtype_illegal(w) ||
-      memEmulIllegal)
+      memEmulIllegal ||
+      crypt.map(_.io.illegal(w)).getOrElse(false.B)) //@req-spec-hxi2.b22
 
     // ==========================================================================
     // ---- The fifth seam: dec_vl_imm_valid ----
@@ -315,7 +355,9 @@ class VecDecode(implicit p: Parameters) extends BoomModule
     // ---- 8. Assertions (checks, not behaviour: deletable without changing
     //         the emitted datapath) ----
     // ==========================================================================
-    assert(!(io.dec_valids(w) && rvvRecognized && !vset.io.frontend_only(w)) ||
+    //@req-spec-hxi2.b22
+    assert(!(io.dec_valids(w) && rvvRecognized && !vset.io.frontend_only(w) &&
+      !crypt.map(_.io.illegal(w)).getOrElse(false.B)) ||
       uopOut.iq_type.asUInt =/= 0.U,
       "VecDecode: a recognized, non-frontend-only lane must route to some issue queue")
     assert(!io.dec_valids(w) || !uopOut.is_shared.get ||
